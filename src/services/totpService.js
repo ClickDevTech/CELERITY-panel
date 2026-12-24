@@ -4,6 +4,10 @@ const cryptoService = require('./cryptoService');
 
 const DEFAULT_ISSUER = 'C3 CELERITY';
 
+// Accept codes from the adjacent 30-second steps: otplib defaults to zero
+// tolerance, which rejects valid codes on small clock drift or slow typing.
+const EPOCH_TOLERANCE_SECONDS = 30;
+
 /**
  * Thrown when a stored TOTP secret cannot be decrypted — in practice this means
  * ENCRYPTION_KEY no longer matches the one used at enrollment (e.g. the database
@@ -45,7 +49,7 @@ class TotpService {
     }
 
     buildOtpAuthUrl({ secret, username, issuer = DEFAULT_ISSUER }) {
-        return otplib.generateURI({ secret, accountName: String(username), issuer });
+        return otplib.generateURI({ secret, label: String(username), issuer });
     }
 
     async generateQrDataUrl(otpauthUrl) {
@@ -67,6 +71,7 @@ class TotpService {
         const verificationResult = await otplib.verify({
             token: normalizedToken,
             secret,
+            epochTolerance: EPOCH_TOLERANCE_SECONDS,
         });
 
         if (typeof verificationResult === 'boolean') {
