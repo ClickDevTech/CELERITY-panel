@@ -68,6 +68,21 @@ export function toast(message, type = 'success') {
     if (typeof window.showToast === 'function') window.showToast(String(message), type);
 }
 
+/** Copy text; falls back to a selection because plain HTTP has no clipboard API. */
+export async function copyText(value) {
+    if (navigator.clipboard && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(value); return true; } catch (_) { /* fall through */ }
+    }
+    const area = h('textarea', { style: { position: 'fixed', opacity: '0' } });
+    area.value = value;
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    area.remove();
+    return ok;
+}
+
 /** Run fn at most once per animation frame. */
 export function rafThrottle(fn) {
     let queued = false;

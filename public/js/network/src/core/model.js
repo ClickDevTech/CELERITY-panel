@@ -62,7 +62,9 @@ function buildIndex(topology) {
             internet = { ...data };
             continue;
         }
-        nodes.set(data.id, { ...data, position: raw.position || null });
+        // Working behind a portal: the panel just cannot reach it directly.
+        const viaCascade = data.status === 'offline' && data.reachability === 'cascade';
+        nodes.set(data.id, { ...data, ...(viaCascade && { status: 'online' }), position: raw.position || null });
         out.set(data.id, []);
         inc.set(data.id, []);
     }
@@ -299,6 +301,18 @@ function stats(index) {
     };
 }
 
+/**
+ * Whether a first deploy of a link stops the main Xray of its bridge. The server
+ * makes the final decision; this only drives the warning before the deploy.
+ */
+function stopsOldXray(index, bridgeId, { mode, manualBridge } = {}) {
+    const n = index.nodes.get(bridgeId);
+    if (!n || n.type !== 'xray' || n.xrayStandby || mode === 'forward' || manualBridge) return false;
+    return outLinks(index, bridgeId).length === 0
+        && inLinks(index, bridgeId).every(l => l.mode !== 'forward')
+        && cdnFor(index, bridgeId).length === 0;
+}
+
 /** Compact label for tight spots: drops provider noise words and keeps the last word. */
 function shortName(node) {
     const label = String((node && (node.label || node.ip)) || '').trim();
@@ -369,6 +383,7 @@ module.exports = {
     related,
     problems,
     stats,
+    stopsOldXray,
     shortName,
     countryFromFlag,
     matchesQuery,

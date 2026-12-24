@@ -3038,6 +3038,27 @@ document.getElementById('sshPrivateKey')?.addEventListener('input', function() {
 });
 
 <% if (node && node._id) { %>
+// Check SSH access with the saved settings
+document.getElementById('checkSshBtn')?.addEventListener('click', async function() {
+    const statusEl = document.getElementById('checkSshStatus');
+    this.disabled = true;
+    statusEl.style.color = '';
+    statusEl.textContent = <%- JSON.stringify(t('nodes.sshChecking')) %>;
+    try {
+        const res = await fetch('/api/nodes/<%= node._id %>/check-ssh', { method: 'POST', credentials: 'include' });
+        const data = await res.json();
+        statusEl.textContent = data.success
+            ? <%- JSON.stringify(t('nodes.sshCheckOk')) %>.replace('{ms}', data.durationMs)
+            : <%- JSON.stringify(t('nodes.sshCheckFailed')) %> + ': ' + (data.error || res.status);
+        statusEl.style.color = data.success ? 'var(--color-success, #22c55e)' : 'var(--color-danger, #ef4444)';
+    } catch (err) {
+        statusEl.textContent = <%- JSON.stringify(t('nodes.sshCheckFailed')) %> + ': ' + err.message;
+        statusEl.style.color = 'var(--color-danger, #ef4444)';
+    } finally {
+        this.disabled = false;
+    }
+});
+
 // Generate & Install SSH Key
 document.getElementById('generateSshKeyBtn')?.addEventListener('click', async function() {
     const warning = '<%= t('nodes.generateSshKeyWarning').replace(/\n/g, '\\n').replace(/'/g, "\\'") %>';

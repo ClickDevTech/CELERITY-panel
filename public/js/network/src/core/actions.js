@@ -6,7 +6,22 @@
 
 import { api, linkIdOf } from './api.js';
 import { t } from './i18n.js';
-import { toast } from '../ui/dom.js';
+import { toast, copyText } from '../ui/dom.js';
+
+/** Extra confirmation text for bridges whose own Xray the deploy will stop. */
+export function oldXrayWarning(names) {
+    return names.length ? `\n\n${t('map.oldXray.warning', { names: names.join(', ') })}` : '';
+}
+
+/** Follow-ups the operator has to know about after a deploy or removal. */
+export function reportOutcome(res) {
+    for (const item of (res && res.oldXray) || []) {
+        if (item.disabled) toast(t('map.oldXray.stopped', { name: item.node }), 'success');
+        else toast(t('map.oldXray.kept', { name: item.node, reason: item.reason }), 'warning');
+    }
+    if (res && res.warning) toast(res.warning, 'warning');
+    if (res && res.manualCleanup) window.prompt(t('map.manual.cleanup'), res.manualCleanup);
+}
 
 export function createActions(store, hooks = {}) {
     const busy = new Set();
@@ -36,6 +51,7 @@ export function createActions(store, hooks = {}) {
                 toast(msg, res && res.healthy === false ? 'warning' : 'success');
             }
             for (const e of targets) store.clearLinkStatus(e, null);
+            reportOutcome(res);
             await store.refresh();
             store.pokeSoon();
             return true;
@@ -49,11 +65,23 @@ export function createActions(store, hooks = {}) {
         }
     }
 
+    /** Names of bridges in `edgeIds` whose own Xray a deploy would stop. */
+    function stoppedXray(edgeIds) {
+        const { model, index } = store;
+        const names = edgeIds.map(linkOf)
+            .filter(l => l && model.stopsOldXray(index, l.target, l))
+            .map(l => model.nodeOf(index, l.target).label);
+        return [...new Set(names)];
+    }
+
+    const chainLinks = edgeId => Array.from(store.model.related(store.index, 'link', edgeId).links)
+        .filter(e => store.index.links.has(e));
+
     return {
         isBusy: edgeId => busy.has(edgeId),
 
         deploy: edgeId => run(edgeId, {
-            confirmText: t('confirmDeploy'),
+            confirmText: () => t('confirmDeploy') + oldXrayWarning(stoppedXray([edgeId])),
             optimistic: 'syncing',
             call: id => api.deployLink(id),
             success: t('deploySuccess'),
@@ -61,10 +89,9 @@ export function createActions(store, hooks = {}) {
         }),
 
         deployChain: edgeId => run(edgeId, {
-            confirmText: t('confirmDeployChain'),
+            confirmText: () => t('confirmDeployChain') + oldXrayWarning(stoppedXray(chainLinks(edgeId))),
             optimistic: 'syncing',
-            affected: Array.from(store.model.related(store.index, 'link', edgeId).links)
-                .filter(e => store.index.links.has(e)),
+            affected: chainLinks(edgeId),
             call: id => api.deployChain(id),
             success: res => `${t('chainDeploySuccess')}: ${Number(res && res.deployed) || 0} ${t('nodes')}`,
             failure: t('chainDeployFailed'),
@@ -102,6 +129,19 @@ export function createActions(store, hooks = {}) {
                 : t('map.toast.healthFail')),
             failure: t('networkError'),
         }),
+
+        copyBridgeConfig: async edgeId => {
+            const id = linkIdOf(edgeId);
+            if (!id) return;
+            try {
+                const res = await api.bridgeConfig(id);
+                const copied = await copyText(res.installScript);
+                toast(copied ? t('map.manual.copied', { name: res.nodeName }) : t('map.manual.copyFailed'), copied ? 'success' : 'error');
+                store.refresh();
+            } catch (err) {
+                toast(err.message, 'error');
+            }
+        },
 
         edit: edgeId => {
             const id = linkIdOf(edgeId);

@@ -28,6 +28,7 @@ const { Client } = require('ssh2');
 const sshPool = require('./sshPoolService');
 const logger = require('../utils/logger');
 const cryptoService = require('./cryptoService');
+const sshRoute = require('./sshRoute');
 const { nodeOsFamily, buildSystemStatsScript, buildNetStatsCommand } = require('../utils/nodeOs');
 
 // Hard cap to keep CPU usage bounded on weak hardware (1 vCPU).
@@ -141,7 +142,7 @@ class NodeSSH {
             }
 
             let settled = false;
-            const deadline = setTimeout(() => fail(new Error('SSH handshake timed out')), config.readyTimeout);
+            const deadline = setTimeout(() => fail(new Error('SSH handshake timed out')), sshRoute.connectTimeout(this.node, config.readyTimeout));
             const fail = (err) => {
                 if (settled) return;
                 settled = true;
@@ -161,7 +162,8 @@ class NodeSSH {
                 .on('end', () => fail(new Error('SSH connection ended before authentication')))
                 .on('close', () => fail(new Error('SSH connection closed before authentication')));
             try {
-                client.connect(config);
+                // A jump handshake runs inside this node's slot and never takes its own.
+                sshRoute.connect(client, this.node, config);
             } catch (err) {
                 fail(err);
             }

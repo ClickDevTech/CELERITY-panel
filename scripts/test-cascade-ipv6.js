@@ -233,8 +233,8 @@ async function runServiceTests() {
     await assert.rejects(cascadeService._assertIpv6Path(forwardV6, sshPortal, withSsh(v4Only)), /needs an IPv6 address on the bridge/);
     cascadeService._probeExec = originalProbe;
 
-    // The dial probe never builds a command from anything but a global IPv6 literal and a port.
-    for (const [host, port] of [['$(reboot)', 443], ['203.0.113.10', 443], ['fe80::1', 443], [V6_BRIDGE, 0], [V6_BRIDGE, 70000], [V6_BRIDGE, 'abc']]) {
+    // The dial probe never builds a command from anything but a validated address and a port.
+    for (const [host, port] of [['$(reboot)', 443], ['a.example;reboot', 443], ['fe80::1', 443], [V6_BRIDGE, 0], [V6_BRIDGE, 70000], [V6_BRIDGE, 'abc']]) {
         assert.deepStrictEqual(await cascadeService._dialFromNode(sshPortal, host, port), { reachable: false, latencyMs: null });
     }
     assert.deepStrictEqual(await cascadeService._dialFromNode(portal, V6_BRIDGE, 443), { reachable: false, latencyMs: null });

@@ -405,7 +405,7 @@ function connectSSH(node) {
         
         conn.on('ready', () => resolve(conn));
         conn.on('error', (err) => reject(err));
-        conn.connect(connConfig);
+        require('./sshRoute').connect(conn, node, connConfig);
     });
 }
 
@@ -1548,7 +1548,9 @@ async function setupXrayNode(node, options = {}) {
         const users = await syncService._getUsersForNode(node);
         let configContent;
         try {
-            configContent = configGenerator.generateXrayConfig(node, users);
+            const generated = JSON.parse(configGenerator.generateXrayConfig(node, users));
+            await require('./xrayVersionService').fitOutboundFormat(generated, node);
+            configContent = JSON.stringify(generated, null, 2);
         } catch (genErr) {
             if (genErr.code === 'PANEL_CERT_UNAVAILABLE' || genErr.code === 'MANUAL_CERT_UNAVAILABLE') {
                 const human = genErr.code === 'PANEL_CERT_UNAVAILABLE'
@@ -1718,6 +1720,10 @@ systemctl is-active --quiet xray
                 throw serviceStartError('xray', restartResult);
             }
             log('Xray service started');
+            if (node.xrayStandby) {
+                const HyNode = require('../models/hyNodeModel');
+                await HyNode.updateOne({ _id: node._id }, { $set: { xrayStandby: false } });
+            }
         }
 
         log('Xray setup completed successfully!');

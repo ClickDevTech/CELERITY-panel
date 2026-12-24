@@ -35,6 +35,9 @@ const MIN_REVERSE_XRAY_VERSION = '25.9.11';
 const MIN_VLESS_ENC_XRAY_VERSION = '25.9.5';
 // `vlessRoute` routing field, used by portals to pin per-exit subscription entries.
 const MIN_VLESS_ROUTE_XRAY_VERSION = '25.9.5';
+// Outbound address and user directly in `settings`. VLESS learned it earlier, but
+// VMess, SOCKS and HTTP do not have it in 25.9.11.
+const MIN_FLAT_OUTBOUND_XRAY_VERSION = '26.6.1';
 // Lowest core that runs every cascade link type except mKCP.
 const MIN_CASCADE_XRAY_VERSION = MIN_REVERSE_XRAY_VERSION;
 // Bump when deployed link ends must be regenerated (they stop interoperating or
@@ -285,7 +288,76 @@ function ipv6ListenerLinkFilter(nodeId) {
     };
 }
 
+// ==================== BRIDGE SERVICE ====================
+
+/**
+ * Whether the bridge end of `link` runs as a separate xray-bridge service. An
+ * active Xray node carries forward hops in its main config instead.
+ */
+function runsSeparateBridge(link, bridgeNode) {
+    if (link?.mode !== 'forward') return true;
+    return !(bridgeNode?.type === 'xray' && bridgeNode.active && bridgeNode.status !== 'error');
+}
+
+/** Whether the operator, not the panel, maintains the bridge end of `link`. */
+function isManualBridge(link, bridgeNode) {
+    return link?.manualBridge === true && runsSeparateBridge(link, bridgeNode);
+}
+
+/**
+ * Validate `manualBridge` from untrusted input; absent values return no field.
+ * @returns {{ fields: Object, error: string|null }}
+ */
+function sanitizeManualBridgeInput(input = {}) {
+    if (input.manualBridge === undefined) return { fields: {}, error: null };
+    if (typeof input.manualBridge !== 'boolean') return { fields: {}, error: 'manualBridge must be a boolean' };
+    return { fields: { manualBridge: input.manualBridge }, error: null };
+}
+
+// ==================== TUNNEL SOCKETS ====================
+
+/** Address part of an `ss` endpoint, without port, brackets and IPv4 mapping. */
+function socketHost(endpoint) {
+    return String(endpoint || '')
+        .replace(/:[^:\]]*$/, '')
+        .replace(/^\[|\]$/g, '')
+        .replace(/^::ffff:(?=\d+\.)/i, '')
+        .toLowerCase();
+}
+
+/**
+ * Parse `ss -tinH state established` output: one line per socket, followed by
+ * an indented line with TCP metrics.
+ * @param {string} output
+ * @param {string[]} [peers] - addresses of the bridge; its sockets are timed
+ *        first, any other peer (NAT, another egress address) is a fallback
+ * @returns {{ established: boolean, latencyMs: number|null }} smallest smoothed
+ *          RTT, null when the node does not report one
+ */
+function parseTunnelSockets(output, peers = []) {
+    const known = new Set(peers.filter(Boolean).map(p => String(p).toLowerCase()));
+    const sockets = [];
+    for (const line of String(output || '').split('\n')) {
+        if (!line.trim()) continue;
+        if (!/^\s/.test(line)) sockets.push({ host: socketHost(line.trim().split(/\s+/)[3]), rtt: null });
+        const rtt = /(?:^|\s)rtt:(\d+(?:\.\d+)?)/.exec(line);
+        if (rtt && sockets.length) sockets[sockets.length - 1].rtt = Number(rtt[1]);
+    }
+    const timed = sockets.filter(s => s.rtt !== null);
+    const fromBridge = timed.filter(s => known.has(s.host));
+    const values = (fromBridge.length ? fromBridge : timed).map(s => s.rtt);
+    return {
+        established: sockets.length > 0,
+        latencyMs: values.length ? Math.max(1, Math.round(Math.min(...values))) : null,
+    };
+}
+
 module.exports = {
+    MIN_FLAT_OUTBOUND_XRAY_VERSION,
+    runsSeparateBridge,
+    isManualBridge,
+    sanitizeManualBridgeInput,
+    parseTunnelSockets,
     IP_VERSIONS,
     sanitizeIpVersionInput,
     isIpv6Link,

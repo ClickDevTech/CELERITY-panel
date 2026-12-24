@@ -15,6 +15,7 @@ const { Client: SSHClient } = require('ssh2');
 
 const cryptoService = require('../../services/cryptoService');
 const totpService = require('../../services/totpService');
+const sshRoute = require('../../services/sshRoute');
 const config = require('../../../config');
 const logger = require('../../utils/logger');
 const { loginRateLimitKey } = require('../../utils/clientIp');
@@ -89,7 +90,7 @@ function connectNodeSSH(node) {
         }
         client.on('ready', () => resolve(client));
         client.on('error', (err) => reject(err));
-        client.connect(connConfig);
+        sshRoute.connect(client, node, connConfig);
     });
 }
 

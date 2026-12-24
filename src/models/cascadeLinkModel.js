@@ -99,6 +99,12 @@ const cascadeLinkSchema = new mongoose.Schema({
     // Candidate of the portal's default balancer (non-geo traffic).
     includeInBalancer: { type: Boolean, default: true },
 
+    // The operator installs and updates xray-bridge by hand; the panel never
+    // opens SSH to the bridge for this link.
+    manualBridge: { type: Boolean, default: false },
+    // SHA-256 of the last config issued for manual installation.
+    manualConfigHash: { type: String, default: '' },
+
     active: { type: Boolean, default: true },
     status: {
         type: String,

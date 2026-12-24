@@ -6,6 +6,7 @@
  */
 
 const net = require('net');
+const crypto = require('crypto');
 const CascadeLink = require('../models/cascadeLinkModel');
 const HyNode = require('../models/hyNodeModel');
 const configGenerator = require('./configGenerator');
@@ -24,13 +25,19 @@ const {
     isIpv6Link,
     validateLinkIpVersion,
     ipv6ListenerLinkFilter,
+    cascadeDialAddress,
+    runsSeparateBridge,
+    isManualBridge,
+    parseTunnelSockets,
 } = require('../utils/cascadeTransport');
 const {
+    isValidHostname,
     isGlobalIpv6,
     canonicalIpv6,
     parseGlobalIpv6Addrs,
     IPV6_ADDR_LIST_COMMAND,
 } = require('../utils/netAddress');
+const { nodeReachability } = require('../utils/nodeReachability');
 const {
     normalizePortalSettings,
     portalListeners,
@@ -72,6 +79,19 @@ async function cacheDel(key) {
 }
 
 const BRIDGE_CONFIG_DIR = '/usr/local/etc/xray-bridge';
+const BRIDGE_UNIT_PATH = '/etc/systemd/system/xray-bridge.service';
+const BRIDGE_STOP_COMMAND = 'systemctl disable --now xray-bridge';
+
+const configHash = content => crypto.createHash('sha256').update(content).digest('hex');
+const hasSsh = node => !!(node?.ssh?.password || node?.ssh?.privateKey);
+
+// Health checks run every minute; an older result says nothing about now.
+const LIVE_LINK_MAX_AGE_MS = 5 * 60 * 1000;
+const liveLinkFilter = () => ({
+    active: true,
+    status: 'online',
+    lastHealthCheck: { $gte: new Date(Date.now() - LIVE_LINK_MAX_AGE_MS) },
+});
 
 // Link ids being redeployed by redeployOutdatedLinks; both ends may sync at once.
 const formatRedeploys = new Set();
@@ -91,18 +111,6 @@ async function restartBridgeService(ssh, nodeName) {
     if (result.code !== 0) {
         const tail = String(result.stdout || result.stderr || '').trim().split('\n').slice(-4).join(' | ');
         throw new Error(`xray-bridge start failed on ${nodeName} (exit ${result.code}): ${tail.slice(0, 500)}`);
-    }
-}
-
-/**
- * Pin permissions of the main Xray config after it was rewritten over SSH.
- */
-async function pinXrayConfigPerms(ssh, nodeName) {
-    const nodeSetup = require('./nodeSetup');
-    const result = await ssh.exec(nodeSetup.XRAY_PERMS_SNIPPET);
-    if (result.code !== 0) {
-        const tail = String(result.stdout || result.stderr || '').trim().split('\n').slice(-4).join(' | ');
-        throw new Error(`Xray config on ${nodeName} is not readable by the service user: ${tail.slice(0, 500)}`);
     }
 }
 
@@ -286,9 +294,12 @@ class CascadeService {
      * Deploy a single cascade link: upload configs to both Portal and Bridge,
      * restart services, and verify tunnel establishment.
      * @param {Object} link - CascadeLink document (populated with portalNode, bridgeNode)
-     * @returns {Promise<{success: boolean, error?: string}>}
+     * @param {Object} [opts]
+     * @param {boolean} [opts.retireOldXray] - stop the main Xray of a pure bridge
+     *        once its tunnel is up. Only operator-initiated deploys set it.
+     * @returns {Promise<{success: boolean, error?: string, oldXray?: Object}>}
      */
-    async deployLink(link) {
+    async deployLink(link, { retireOldXray = false } = {}) {
         const linkId = link._id;
         logger.info(`[Cascade] Deploying ${link.mode || 'reverse'} link ${link.name} (${linkId})`);
 
@@ -305,9 +316,12 @@ class CascadeService {
 
         try {
             const versionCache = new Map();
-            await this._assertTransportSupport(link, [portalNode, bridgeNode], versionCache);
+            const manual = isManualBridge(link, bridgeNode);
+            await this._assertTransportSupport(link, manual ? [portalNode] : [portalNode, bridgeNode], versionCache);
             if (isIpv6Link(link)) {
-                await this._assertIpv6Path(link, portalNode, bridgeNode);
+                // Without credentials the check skips the end it cannot reach.
+                const bridge = manual ? { name: bridgeNode.name, ipv6: bridgeNode.ipv6, ssh: null } : bridgeNode;
+                await this._assertIpv6Path(link, portalNode, bridge);
             }
 
             if (link.mode === 'forward') {
@@ -323,9 +337,7 @@ class CascadeService {
 
             await new Promise(r => setTimeout(r, 3000));
 
-            // For forward: check bridge; for reverse: check portal
-            const checkNode = link.mode === 'forward' ? bridgeNode : portalNode;
-            const { healthy, latencyMs, note } = await this._probeLink(link, checkNode, portalNode);
+            const { healthy, latencyMs, note } = await this._probeLink(link, portalNode, bridgeNode);
 
             const newStatus = healthy ? 'online' : 'deployed';
             await CascadeLink.updateOne({ _id: linkId }, {
@@ -342,7 +354,10 @@ class CascadeService {
             await this.invalidatePublication();
 
             logger.info(`[Cascade] Link ${link.name} deployed, status=${newStatus}`);
-            return { success: true };
+            const oldXray = retireOldXray && link.mode !== 'forward' && !manual
+                ? await this._standbyMainXray(bridgeNode._id, healthy && !note)
+                : null;
+            return { success: true, ...(oldXray ? { oldXray } : {}) };
         } catch (error) {
             logger.error(`[Cascade] Deploy failed for ${link.name}: ${error.message}`);
             await CascadeLink.updateOne({ _id: linkId }, {
@@ -357,7 +372,9 @@ class CascadeService {
      */
     async _deployReverseLink(link, portalNode, bridgeNode) {
         await this._deployPortalConfig(portalNode);
-        await this._deployBridgeConfig(link, bridgeNode, portalNode);
+        if (!isManualBridge(link, bridgeNode)) {
+            await this._deployBridgeConfig(link, bridgeNode, portalNode);
+        }
         await this._openFirewallPort(portalNode, link);
     }
 
@@ -366,8 +383,10 @@ class CascadeService {
      * Order: bridge first (cascade inbound), then portal (outbound to bridge).
      */
     async _deployForwardLink(link, portalNode, bridgeNode) {
-        await this._deployForwardHopConfig(bridgeNode, [link]);
-        await this._openFirewallPort(bridgeNode, link);
+        if (!isManualBridge(link, bridgeNode)) {
+            await this._deployForwardHopConfig(bridgeNode, [link]);
+            await this._openFirewallPort(bridgeNode, link);
+        }
         await this._deployPortalConfig(portalNode);
     }
 
@@ -389,8 +408,9 @@ class CascadeService {
             const names = pins.map(pin => pin.label || pin.inboundTag || pin.id).join(', ');
             return { code: 409, error: `Deleting this link blocks the following listeners: ${names}. Reassign them or confirm their IDs in acknowledgedPinnedListeners.`, pinnedListeners: pins };
         }
+        let cleanup = null;
         if (DEPLOYED_STATUSES.includes(link.status)) {
-            await this.undeployLink(link, { requirePortalPush: pins.length > 0 });
+            cleanup = await this.undeployLink(link, { requirePortalPush: pins.length > 0 });
         } else if (pins.length) {
             // A pin can exist before its first deploy. Apply the block on the
             // portal without touching a bridge service this link never started.
@@ -398,8 +418,18 @@ class CascadeService {
             if (node) await this._deployPortalConfig(node, { excludeLinkIds: [link._id] });
         }
         await CascadeLink.findByIdAndDelete(link._id);
+        // The undeploy above ran while the link still counted for the roles.
+        await this._updateNodeRoles();
+        const restored = await this._restoreMainXray(link.bridgeNode, link._id);
         await this.invalidatePublication();
-        return { success: true, message: 'Cascade link deleted' };
+        const manualCleanup = cleanup?.manualCleanup || (link.manualBridge ? BRIDGE_STOP_COMMAND : null);
+        const warning = cleanup?.warning || restored.warning;
+        return {
+            success: true,
+            message: 'Cascade link deleted',
+            ...(manualCleanup ? { manualCleanup } : {}),
+            ...(warning ? { warning } : {}),
+        };
     }
 
     /**
@@ -407,6 +437,9 @@ class CascadeService {
      * For reverse mode: regenerate Portal, stop xray-bridge on Bridge.
      * For forward mode: regenerate Portal (remove outbound), regenerate Bridge
      * (remove cascade inbound) if it's an existing Xray node, or stop xray-bridge.
+     * @returns {Promise<{manualCleanup?: string, warning?: string}>} the command the
+     *          operator has to run on a manually installed bridge, and a problem
+     *          that did not stop the undeploy
      */
     async undeployLink(link, { requirePortalPush = false } = {}) {
         const portalNode = await HyNode.findById(link.portalNode);
@@ -427,7 +460,8 @@ class CascadeService {
             $set: { status: 'pending', lastError: '' },
         });
 
-        if (bridgeNode && (bridgeNode.ssh?.password || bridgeNode.ssh?.privateKey)) {
+        const manual = !!bridgeNode && isManualBridge(link, bridgeNode);
+        if (hasSsh(bridgeNode) && !manual) {
             if (link.mode === 'forward' && bridgeNode.type === 'xray' && bridgeNode.active) {
                 try {
                     await this._deployPortalConfig(bridgeNode, { excludeLinkIds: [link._id] });
@@ -449,7 +483,220 @@ class CascadeService {
         }
 
         await this._updateNodeRoles();
+        const { warning } = await this._restoreMainXray(bridgeNode?._id, link._id);
         await this.invalidatePublication();
+        return {
+            ...(manual ? { manualCleanup: BRIDGE_STOP_COMMAND } : {}),
+            ...(warning ? { warning } : {}),
+        };
+    }
+
+    // ==================== OLD XRAY ON A BRIDGE ====================
+
+    /**
+     * Why the main Xray service of `node` has to run, or null when the node is
+     * a pure reverse bridge and xray-bridge alone is enough.
+     * @returns {Promise<string|null>}
+     */
+    async mainXrayRequiredReason(node) {
+        const id = String(node._id);
+        const [links, cdnFront] = await Promise.all([
+            CascadeLink.find({ active: true, $or: [{ portalNode: node._id }, { bridgeNode: node._id }] })
+                .select('mode portalNode').lean(),
+            HyNode.findOne({ type: 'cdn', active: true, 'cdn.originNode': node._id }).select('name').lean(),
+        ]);
+        if (links.length === 0) return 'the node has no active cascade links';
+        if (links.some(l => String(l.portalNode) === id)) return 'the node is also a portal or a relay';
+        if (links.some(l => l.mode === 'forward')) return 'the node takes part in a Forward link';
+        if (cdnFront) return `the node is the origin of CDN node "${cdnFront.name}"`;
+        const front = node.xray?.front;
+        if (front?.enabled || front?.appliedFingerprint) return 'the node uses the Caddy front';
+        return null;
+    }
+
+    /**
+     * Stop the main Xray of a node that became a pure bridge. config.json stays
+     * in place. Never throws: the tunnel is already up at this point.
+     * @param {boolean} tunnelUp - the reverse tunnel was verified
+     * @returns {Promise<{node: string, disabled: boolean, reason?: string}|null>}
+     *          null when there is nothing to stop
+     */
+    async _standbyMainXray(bridgeNodeId, tunnelUp) {
+        const node = await HyNode.findById(bridgeNodeId);
+        if (!node || node.type !== 'xray' || node.xrayStandby) return null;
+        const keep = reason => ({ node: node.name, disabled: false, reason });
+        try {
+            if (!tunnelUp) return keep('the tunnel is not confirmed yet');
+            const required = await this.mainXrayRequiredReason(node);
+            if (required) return keep(required);
+            if (!hasSsh(node)) return keep('the node has no SSH credentials');
+
+            const ssh = new NodeSSH(node);
+            try {
+                await ssh.connect();
+                const result = await ssh.exec(
+                    'if systemctl is-active --quiet xray || systemctl is-enabled --quiet xray 2>/dev/null; then '
+                    + 'systemctl stop xray && systemctl disable xray 2>/dev/null && echo STOPPED; else echo ABSENT; fi'
+                );
+                const output = String(result.stdout || '');
+                if (output.includes('ABSENT')) return null;
+                if (!output.includes('STOPPED')) {
+                    return keep(String(result.stderr || result.stdout || 'systemctl failed').trim().slice(0, 200));
+                }
+            } finally {
+                ssh.disconnect();
+            }
+            await HyNode.updateOne({ _id: node._id }, { $set: { xrayStandby: true } });
+            logger.info(`[Cascade] Main Xray stopped on bridge ${node.name}`);
+            return { node: node.name, disabled: true };
+        } catch (err) {
+            logger.warn(`[Cascade] Could not stop the main Xray on ${node.name}: ${err.message}`);
+            return keep(err.message);
+        }
+    }
+
+    /**
+     * Bring the main Xray back on a node stopped by _standbyMainXray, unless
+     * another deployed reverse link still uses the node as its bridge.
+     * @param {ObjectId} nodeId
+     * @param {ObjectId} [excludeLinkId] - link being removed
+     * @returns {Promise<{warning?: string}>}
+     */
+    async _restoreMainXray(nodeId, excludeLinkId = null) {
+        if (!nodeId) return {};
+        const standby = await HyNode.findOne({ _id: nodeId, xrayStandby: true }).select('_id').lean();
+        if (!standby) return {};
+        if (excludeLinkId) {
+            const others = await CascadeLink.countDocuments({
+                _id: { $ne: excludeLinkId },
+                bridgeNode: nodeId,
+                mode: { $ne: 'forward' },
+                active: true,
+                status: { $in: DEPLOYED_STATUSES },
+            });
+            if (others > 0) return {};
+        }
+        // Cleared first: if the push fails, the next node sync starts Xray.
+        const node = await HyNode.findOneAndUpdate(
+            { _id: nodeId, xrayStandby: true }, { $set: { xrayStandby: false } }, { new: true }
+        );
+        // A disabled node gets its Xray back when it is enabled again.
+        if (!node || !node.active) return {};
+        const report = {};
+        try {
+            if (await require('./syncService').updateXrayNodeConfig(node, { report })) {
+                logger.info(`[Cascade] Main Xray restored on ${node.name}`);
+                return {};
+            }
+        } catch (err) {
+            report.error = err.message;
+        }
+        const warning = `Xray on "${node.name}" was not started again: ${report.error || 'unknown reason'}. Sync the node to retry.`;
+        logger.warn(`[Cascade] ${warning}`);
+        return { warning };
+    }
+
+    // ==================== MANUAL BRIDGE ====================
+
+    /**
+     * Everything needed to install the bridge end of a link by hand. The result
+     * holds tunnel secrets: never log it or return it through MCP.
+     * @returns {Promise<Object>} `{ code, error }` when no config can be issued
+     */
+    async issueManualBridgeConfig(linkId) {
+        const link = await CascadeLink.findById(linkId);
+        if (!link) return { code: 404, error: 'Cascade link not found' };
+        const node = await HyNode.findById(link.bridgeNode);
+        if (!node) return { code: 404, error: 'Bridge node not found' };
+        if (nodeOsFamily(node) === 'freebsd') {
+            return { code: 409, error: 'xray-bridge is a systemd service and is not supported on FreeBSD' };
+        }
+        if (!runsSeparateBridge(link, node)) {
+            return { code: 409, error: 'This node carries the Forward link in its main Xray config and has no separate xray-bridge service' };
+        }
+        const config = await this.buildBridgeServiceConfig(node, { linkId: link._id });
+        if (!config) return { code: 409, error: 'No bridge config for this link: check that the link is active and its portal exists' };
+
+        const unit = configGenerator.generateBridgeSystemdService();
+        const hash = configHash(config);
+        await CascadeLink.updateOne({ _id: link._id }, { $set: { manualConfigHash: hash } });
+        await this._invalidateTopologyCache();
+        return {
+            linkId: String(link._id),
+            nodeName: node.name,
+            configPath: `${BRIDGE_CONFIG_DIR}/config.json`,
+            unitPath: BRIDGE_UNIT_PATH,
+            config,
+            unit,
+            installScript: this._buildManualInstallScript(config, unit),
+            stopCommand: BRIDGE_STOP_COMMAND,
+            configHash: hash,
+        };
+    }
+
+    /** Self-contained root shell script that installs or updates xray-bridge. */
+    _buildManualInstallScript(config, unit) {
+        const nodeSetup = require('./nodeSetup');
+        return `#!/bin/bash
+[ "$(id -u)" = 0 ] || { echo "Run this script as root"; exit 1; }
+if ! command -v xray >/dev/null 2>&1; then
+    curl -fL https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o /tmp/xray-install.sh \\
+        && bash /tmp/xray-install.sh install || { echo "Xray installation failed"; exit 1; }
+    rm -f /tmp/xray-install.sh
+fi
+umask 077
+mkdir -p ${BRIDGE_CONFIG_DIR}
+cat > ${BRIDGE_CONFIG_DIR}/config.json.new <<'CELERITY_CONFIG_EOF'
+${config.trim()}
+CELERITY_CONFIG_EOF
+xray run -test -format json -config ${BRIDGE_CONFIG_DIR}/config.json.new \\
+    || { rm -f ${BRIDGE_CONFIG_DIR}/config.json.new; echo "Xray rejected the config; update Xray and retry"; exit 1; }
+mv -f ${BRIDGE_CONFIG_DIR}/config.json.new ${BRIDGE_CONFIG_DIR}/config.json
+cat > ${BRIDGE_UNIT_PATH} <<'CELERITY_UNIT_EOF'
+${unit.trim()}
+CELERITY_UNIT_EOF
+chmod 644 ${BRIDGE_UNIT_PATH}
+${nodeSetup.buildXrayPermsScript(BRIDGE_CONFIG_DIR)}
+${nodeSetup.XRAY_PERMS_SNIPPET}
+systemctl daemon-reload && systemctl enable xray-bridge && systemctl restart xray-bridge || exit 1
+sleep 1
+systemctl is-active xray-bridge
+`;
+    }
+
+    /**
+     * Whether the config installed by hand still matches the link settings.
+     * @returns {Promise<'not_issued'|'current'|'outdated'|null>} null when the
+     *          link is not manual or the config cannot be built
+     */
+    async manualConfigState(link) {
+        if (!link?.manualBridge) return null;
+        if (!link.manualConfigHash) return 'not_issued';
+        try {
+            const node = await HyNode.findById(link.bridgeNode?._id || link.bridgeNode);
+            if (!node || !isManualBridge(link, node)) return null;
+            const config = await this.buildBridgeServiceConfig(node, { linkId: link._id });
+            if (!config) return null;
+            return configHash(config) === link.manualConfigHash ? 'current' : 'outdated';
+        } catch (err) {
+            logger.warn(`[Cascade] Manual config state of ${link.name}: ${err.message}`);
+            return null;
+        }
+    }
+
+    /**
+     * Ids of nodes that currently carry traffic as a cascade bridge: their link
+     * is online and was checked recently.
+     * @returns {Promise<Set<string>>}
+     */
+    async liveBridgeIds() {
+        const ids = await CascadeLink.distinct('bridgeNode', liveLinkFilter());
+        return new Set(ids.map(String));
+    }
+
+    /** Same check for one node. */
+    async isLiveBridge(nodeId) {
+        return !!(await CascadeLink.exists({ ...liveLinkFilter(), bridgeNode: nodeId }));
     }
 
     /**
@@ -545,13 +792,16 @@ class CascadeService {
      * Config a deploy would write to /usr/local/etc/xray-bridge for `node`,
      * or null when the node runs no separate bridge service.
      * Mirrors _deployBridgeConfig and _deployForwardHopConfig.
+     * @param {Object} [opts]
+     * @param {ObjectId} [opts.linkId] - reverse link to build for when the node
+     *        is the bridge of several
      */
-    async buildBridgeServiceConfig(node) {
+    async buildBridgeServiceConfig(node, { linkId = null } = {}) {
         const reverseAsBridge = await CascadeLink.find({
             bridgeNode: node._id, mode: { $ne: 'forward' }, active: true,
         });
         if (reverseAsBridge.length > 0) {
-            const upstream = reverseAsBridge[0];
+            const upstream = reverseAsBridge.find(l => String(l._id) === String(linkId)) || reverseAsBridge[0];
             const upstreamPortal = await HyNode.findById(upstream.portalNode);
             if (!upstreamPortal) return null;
             const downstream = await CascadeLink.find({ portalNode: node._id, active: true });
@@ -559,7 +809,7 @@ class CascadeService {
                 ? configGenerator.generateRelayConfig(upstream, upstreamPortal, downstream)
                 : configGenerator.generateBridgeConfig(upstream, upstreamPortal);
         }
-        if (node.type === 'xray' && node.active && node.status !== 'error') return null;
+        if (!runsSeparateBridge({ mode: 'forward' }, node)) return null;
         const hopLinks = await CascadeLink.find({ bridgeNode: node._id, mode: 'forward', active: true });
         return hopLinks.length > 0 ? configGenerator.generateForwardHopConfig(hopLinks) : null;
     }
@@ -584,9 +834,11 @@ class CascadeService {
      * configs + restarts services with proper delays.
      *
      * @param {string} startNodeId - Any node ID in the chain
-     * @returns {Promise<{success: boolean, deployed: number, errors: string[]}>}
+     * @param {Object} [opts]
+     * @param {boolean} [opts.retireOldXray] - see deployLink
+     * @returns {Promise<{success: boolean, deployed: number, errors: string[], oldXray?: Array}>}
      */
-    async deployChain(startNodeId) {
+    async deployChain(startNodeId, { retireOldXray = false } = {}) {
         logger.info(`[Cascade] Starting chain deployment from node ${startNodeId}`);
 
         // 1. Find all links connected to this chain
@@ -611,8 +863,12 @@ class CascadeService {
         // Forward-chain heads carry outbounds for every downstream hop, so with
         // mKCP anywhere in a forward chain every node must support it.
         const versionCache = new Map();
+        const manualNodeIds = new Set(orderedLinks
+            .filter(l => isManualBridge(l, l.bridgeNode))
+            .map(l => String(l.bridgeNode._id)));
         for (const link of orderedLinks) {
-            const nodes = chainMode === 'forward' ? orderedNodes : [link.portalNode, link.bridgeNode];
+            const nodes = (chainMode === 'forward' ? orderedNodes : [link.portalNode, link.bridgeNode])
+                .filter(n => !manualNodeIds.has(String(n._id)));
             try {
                 await this._assertTransportSupport(link, nodes, versionCache);
             } catch (err) {
@@ -667,7 +923,19 @@ class CascadeService {
         }
         logger.info(`[Cascade] Chain deployment complete: ${deployed} nodes, ${errors.length} errors`);
 
-        return { success, deployed, errors };
+        const oldXray = [];
+        if (success && retireOldXray && chainMode !== 'forward') {
+            for (const link of orderedLinks) {
+                if (isManualBridge(link, link.bridgeNode)) continue;
+                const checked = await CascadeLink.findById(link._id).select('status lastError').lean();
+                const outcome = await this._standbyMainXray(
+                    link.bridgeNode._id, checked?.status === 'online' && !checked.lastError
+                );
+                if (outcome) oldXray.push(outcome);
+            }
+        }
+
+        return { success, deployed, errors, ...(oldXray.length ? { oldXray } : {}) };
     }
 
     /**
@@ -788,10 +1056,11 @@ class CascadeService {
             if (isPortal) {
                 await this._deployPortalConfig(node);
             }
-            if (isBridge) {
+            const panelLinks = asBridgeLinks.filter(l => !isManualBridge(l, node));
+            if (panelLinks.length > 0) {
                 // Deploy all forward-hop inbounds at once to avoid overwriting
-                await this._deployForwardHopConfig(node, asBridgeLinks);
-                for (const link of asBridgeLinks) {
+                await this._deployForwardHopConfig(node, panelLinks);
+                for (const link of panelLinks) {
                     await this._openFirewallPort(node, link);
                 }
             }
@@ -802,7 +1071,10 @@ class CascadeService {
                 for (const link of asPortalLinks) {
                     await this._openFirewallPort(node, link);
                 }
+            } else if (isBridge && isManualBridge(asBridgeLinks[0], node)) {
+                logger.info(`[Cascade] ${node.name}: xray-bridge is installed manually, skipped`);
             } else if (isBridge && isPortal) {
+                await this._restoreMainXray(node._id);
                 const upstreamLink = asBridgeLinks[0];
                 const upstreamPortal = await HyNode.findById(upstreamLink.portalNode);
                 await this._deployRelayNode(node, upstreamLink, upstreamPortal, asPortalLinks);
@@ -946,23 +1218,22 @@ class CascadeService {
      * Health-check a single cascade link.
      * Reverse: verify ESTABLISHED connections on Portal's tunnel port.
      * Forward: verify TCP connectivity to Bridge's tunnel port.
-     * mKCP: see _probeLink.
+     * mKCP: see _probeLink. A check that cannot run leaves the link offline, not
+     * in error: links in error are no longer checked and would never recover.
      * @param {Object} [batch] - when given, a published-exit change is recorded
      *        in `batch.exitsChanged` instead of invalidating caches right away
      */
     async healthCheckLink(link, batch = null) {
         const isForward = link.mode === 'forward';
-        const checkNodeId = isForward ? link.bridgeNode : link.portalNode;
-        // IPv6 forward links are dialed from the portal, which needs SSH access.
-        const dialFromPortal = isForward && isIpv6Link(link);
-        const [checkNode, portalNode] = await Promise.all([
-            HyNode.findById(checkNodeId),
-            dialFromPortal ? HyNode.findById(link.portalNode) : null,
+        const [portalNode, bridgeNode] = await Promise.all([
+            HyNode.findById(link.portalNode),
+            HyNode.findById(link.bridgeNode),
         ]);
-        if (!checkNode || (dialFromPortal && !portalNode)) return false;
+        const checkNode = isForward ? bridgeNode : portalNode;
+        if (!checkNode || (isForward && isIpv6Link(link) && !portalNode)) return false;
 
         try {
-            const { healthy, latencyMs, note, failure } = await this._probeLink(link, checkNode, portalNode);
+            const { healthy, latencyMs, note, failure } = await this._probeLink(link, portalNode, bridgeNode);
 
             const prevStatus = link.status;
             const newStatus  = healthy ? 'online' : 'offline';
@@ -988,9 +1259,9 @@ class CascadeService {
             return healthy;
         } catch (error) {
             await CascadeLink.updateOne({ _id: link._id }, {
-                $set: { status: 'error', lastError: error.message, lastHealthCheck: new Date() },
+                $set: { status: 'offline', lastError: error.message, lastHealthCheck: new Date(), latencyMs: null },
             });
-            await this._onExitStatusChange(link, checkNode, link.status, 'error', batch);
+            await this._onExitStatusChange(link, checkNode, link.status, 'offline', batch);
             return false;
         }
     }
@@ -1058,7 +1329,7 @@ class CascadeService {
             // Virtual balancers have no topology endpoint. CDN fronts do and are
             // linked to their origin below.
             HyNode.find({ active: true, type: { $ne: 'virtual' } })
-                .select('name ip ipv6 domain flag type status onlineUsers cascadeRole cascadePortal mapPosition country port ssh cdn lastError lastSync')
+                .select('name ip ipv6 domain flag type status agentStatus xrayStandby onlineUsers cascadeRole cascadePortal mapPosition country port ssh cdn lastError lastSync')
                 .lean(),
             CascadeLink.find({ active: true })
                 .populate('portalNode', 'name ip')
@@ -1067,6 +1338,11 @@ class CascadeService {
         ]);
 
         const nodeById = new Map(allNodes.map(node => [String(node._id), node]));
+        const liveBridges = await this.liveBridgeIds();
+        const manualStates = new Map();
+        for (const link of allLinks.filter(l => l.manualBridge)) {
+            manualStates.set(String(link._id), await this.manualConfigState(link));
+        }
         const nodes = allNodes.map(n => ({
             data: {
                 id: String(n._id),
@@ -1079,6 +1355,8 @@ class CascadeService {
                 status: n.type === 'cdn'
                     ? (nodeById.get(String(n.cdn?.originNode))?.status || 'offline')
                     : n.status,
+                reachability: nodeReachability(n, liveBridges),
+                xrayStandby: n.xrayStandby === true,
                 onlineUsers: n.onlineUsers || 0,
                 cascadeRole: n.cascadeRole || 'standalone',
                 country: n.country || '',
@@ -1116,6 +1394,8 @@ class CascadeService {
                     && publishesExits(nodeById.get(String(l.portalNode?._id || l.portalNode))?.cascadePortal),
                 lastError: truncateTopologyError(l.lastError),
                 lastHealthCheck: l.lastHealthCheck || null,
+                manualBridge: l.manualBridge === true,
+                manualConfigState: manualStates.get(String(l._id)) || null,
             },
         }));
 
@@ -1351,48 +1631,60 @@ class CascadeService {
 
         // geoip:private block must be the very last routing rule
         configGenerator.ensurePrivateIpBlock(config);
+        await require('./xrayVersionService').fitOutboundFormat(config, portalNode);
 
         const finalConfig = JSON.stringify(config, null, 2);
 
-        if (portalNode.ssh?.password || portalNode.ssh?.privateKey) {
+        const isXray = portalNode.type === 'xray';
+        if (hasSsh(portalNode)) {
             const ssh = new NodeSSH(portalNode);
             try {
                 await ssh.connect();
                 // Xray nodes use different config path than Hysteria
-                const configPath = portalNode.type === 'xray'
-                    ? '/usr/local/etc/xray/config.json'
-                    : (portalNode.paths?.config || '/etc/hysteria/config.yaml');
-                await ssh.uploadContent(finalConfig, configPath);
-                if (portalNode.type === 'xray') {
-                    await pinXrayConfigPerms(ssh, portalNode.name);
+                if (isXray) {
+                    const rejected = await syncService.uploadXrayConfig(ssh, portalNode, finalConfig);
+                    if (rejected) throw new Error(`Config rejected by Xray on ${portalNode.name}, previous one restored: ${rejected}`);
+                } else {
+                    await ssh.uploadContent(finalConfig, portalNode.paths?.config || '/etc/hysteria/config.yaml');
                 }
-                logger.info(`[Cascade] Portal config uploaded to ${portalNode.name} at ${configPath}`);
+                logger.info(`[Cascade] Portal config uploaded to ${portalNode.name}`);
             } finally {
                 ssh.disconnect();
             }
         }
 
-        const hasAgent = !!(portalNode.xray?.agentToken);
-        if (hasAgent) {
+        let restarted = false;
+        if (portalNode.xray?.agentToken) {
             try {
                 await syncService._agentRequest(portalNode, 'POST', '/restart');
+                restarted = true;
                 logger.info(`[Cascade] Portal ${portalNode.name} restarted via agent`);
             } catch (err) {
                 logger.warn(`[Cascade] Portal agent restart: ${err.message}`);
-                if (portalNode.ssh?.password || portalNode.ssh?.privateKey) {
-                    const ssh = new NodeSSH(portalNode);
-                    try {
-                        await ssh.connect();
-                        await ssh.exec(buildServiceCommand(nodeOsFamily(portalNode), 'restart', 'xray'));
-                    } finally { ssh.disconnect(); }
-                }
             }
-        } else if (portalNode.ssh?.password || portalNode.ssh?.privateKey) {
+        }
+        if (!restarted && hasSsh(portalNode)) {
             const ssh = new NodeSSH(portalNode);
+            let failure = null;
             try {
                 await ssh.connect();
-                await ssh.exec(buildServiceCommand(nodeOsFamily(portalNode), 'restart', 'xray'));
-            } finally { ssh.disconnect(); }
+                const result = await ssh.exec(buildServiceCommand(nodeOsFamily(portalNode), 'restart', 'xray'));
+                if (result.code !== 0) failure = String(result.stderr || result.stdout || `exit ${result.code}`).trim();
+            } catch (err) {
+                failure = err.message;
+            } finally {
+                ssh.disconnect();
+            }
+            if (failure && isXray) {
+                const restored = await syncService.restorePreviousXrayConfig(portalNode).catch(() => false);
+                throw new Error(`Xray restart failed on ${portalNode.name}: ${failure.slice(0, 300)}; rollback ${restored ? 'succeeded' : 'failed'}`);
+            }
+            restarted = !failure;
+        }
+        if (restarted && isXray) await syncService.removePreviousXrayConfig(portalNode).catch(() => {});
+        // A portal, relay or Forward hop runs its main Xray again.
+        if (restarted && portalNode.xrayStandby) {
+            await HyNode.updateOne({ _id: portalNode._id }, { $set: { xrayStandby: false } });
         }
     }
 
@@ -1488,44 +1780,39 @@ class CascadeService {
     }
 
     /**
-     * Probe tunnel health on the listening node.
-     * TCP transports: reverse counts ESTABLISHED sockets on the portal, forward
-     * dials the bridge port.
+     * Probe tunnel health and the delay between the two nodes.
+     * Reverse: sockets established by the bridge on the portal; their smoothed
+     * RTT is the latency.
+     * Forward: the portal dials the bridge over SSH and times it. Over IPv4 the
+     * panel dials too, so a failed SSH to the portal does not mark a working
+     * link down; the panel's own delay is not reported. Over IPv6 only the
+     * portal's answer counts, since the panel may have no IPv6 at all.
      * mKCP has no socket state visible to `ss` and cannot be dialed with a TCP
      * handshake. Reverse mode requires the UDP listener plus a replied conntrack
      * flow to it, since the bridge keeps the tunnel up permanently. Forward mode
      * only checks the listener: the portal dials it on demand, so an idle link
      * legitimately has no flow. Latency is not measured for mKCP.
-     * Forward links over IPv6 are dialed from the portal over SSH: the panel
-     * may have no IPv6 at all, and its IPv4 path says nothing about the tunnel.
      * @param {Object} link
-     * @param {Object} checkNode - listening node: bridge for forward, portal for reverse
-     * @param {Object} [portalNode] - required for forward links over IPv6
+     * @param {Object|null} portalNode
+     * @param {Object|null} bridgeNode - the listening end of a forward link
      * @returns {Promise<{healthy: boolean, latencyMs: number|null, note?: string, failure?: string}>}
      */
-    async _probeLink(link, checkNode, portalNode = null) {
+    async _probeLink(link, portalNode, bridgeNode) {
         const tunnelPort = link.tunnelPort || 10086;
-
-        if (link.mode === 'forward' && isIpv6Link(link) && !isKcpTransport(link.tunnelTransport)) {
-            const { reachable, latencyMs } = portalNode
-                ? await this._dialFromNode(portalNode, checkNode.ipv6, tunnelPort)
-                : { reachable: false, latencyMs: null };
-            return reachable
-                ? { healthy: true, latencyMs }
-                : { healthy: false, latencyMs: null, failure: 'Bridge unreachable over IPv6 from the portal' };
-        }
+        const isForward = link.mode === 'forward';
 
         if (isKcpTransport(link.tunnelTransport)) {
-            const { listening, flows } = await this._checkUdpTunnel(checkNode, tunnelPort);
+            const listener = isForward ? bridgeNode : portalNode;
+            const { listening, flows } = await this._checkUdpTunnel(listener, tunnelPort);
             if (!listening) {
                 return { healthy: false, latencyMs: null, failure: 'Tunnel UDP port is not listening' };
             }
-            if (link.mode === 'forward') return { healthy: true, latencyMs: null };
+            if (isForward) return { healthy: true, latencyMs: null };
             if (flows === null) {
                 return {
                     healthy: true,
                     latencyMs: null,
-                    note: `conntrack is unavailable on ${checkNode.name}; only the UDP listener was checked`,
+                    note: `conntrack is unavailable on ${listener.name}; only the UDP listener was checked`,
                 };
             }
             if (flows === 0) {
@@ -1534,19 +1821,31 @@ class CascadeService {
             return { healthy: true, latencyMs: null };
         }
 
-        const [healthy, latencyMs] = await Promise.all([
-            link.mode === 'forward'
-                ? this._measureTcpLatency(checkNode.ip, tunnelPort).then(ms => ms !== null)
-                : this._checkTunnel(checkNode, tunnelPort),
-            this._measureTcpLatency(checkNode.ip, tunnelPort),
+        if (!isForward) {
+            const { established, latencyMs, failure } = await this._checkTunnel(
+                portalNode, tunnelPort, [bridgeNode?.ip, bridgeNode?.ipv6]
+            );
+            return { healthy: established, latencyMs, ...(failure ? { failure } : {}) };
+        }
+
+        const overIpv6 = isIpv6Link(link);
+        const [dial, panelMs] = await Promise.all([
+            this._dialFromNode(portalNode, cascadeDialAddress(link, bridgeNode), tunnelPort),
+            overIpv6 ? null : this._measureTcpLatency(bridgeNode.ip, tunnelPort),
         ]);
-        return { healthy, latencyMs };
+        if (dial.reachable) return { healthy: true, latencyMs: dial.latencyMs };
+        if (panelMs !== null) return { healthy: true, latencyMs: null };
+        return {
+            healthy: false,
+            latencyMs: null,
+            ...(overIpv6 ? { failure: 'Bridge unreachable over IPv6 from the portal' } : {}),
+        };
     }
 
     /**
-     * Open a TCP connection to [host]:port from `fromNode` over SSH and time it.
+     * Open a TCP connection to host:port from `fromNode` over SSH and time it.
      * @param {Object} fromNode - node with SSH credentials
-     * @param {string} host - global IPv6 literal; anything else is refused
+     * @param {string} host - IPv4, global IPv6 or hostname; anything else is refused
      * @param {number} port
      * @returns {Promise<{reachable: boolean, latencyMs: number|null}>} latency
      *          is null where the node cannot time it (no nanosecond `date`)
@@ -1554,9 +1853,10 @@ class CascadeService {
     async _dialFromNode(fromNode, host, port) {
         const unreachable = { reachable: false, latencyMs: null };
         const safePort = parseInt(port, 10);
-        // Both values reach a shell: only a validated IPv6 literal and a number pass.
-        if (!isGlobalIpv6(host) || !(safePort >= 1 && safePort <= 65535)) return unreachable;
-        if (!fromNode?.ssh?.password && !fromNode?.ssh?.privateKey) return unreachable;
+        // Both values reach a shell: only validated addresses and a number pass.
+        const safeHost = net.isIP(host) === 4 || isGlobalIpv6(host) || isValidHostname(host);
+        if (!safeHost || !(safePort >= 1 && safePort <= 65535)) return unreachable;
+        if (!hasSsh(fromNode)) return unreachable;
 
         // bash /dev/tcp where bash exists, nc otherwise (FreeBSD base system).
         const command = [
@@ -1854,20 +2154,23 @@ class CascadeService {
     }
 
     /**
-     * Check if there are ESTABLISHED connections on a given port (tunnel alive).
+     * Check for ESTABLISHED connections on the portal's tunnel port and read
+     * their RTT in the same SSH round-trip.
+     * @param {string[]} [peers] - known addresses of the bridge
+     * @returns {Promise<{established: boolean, latencyMs: number|null, failure?: string}>}
      */
-    async _checkTunnel(node, port) {
-        if (!node.ssh?.password && !node.ssh?.privateKey) return false;
+    async _checkTunnel(node, port, peers = []) {
+        const down = { established: false, latencyMs: null };
+        const safePort = parseInt(port, 10);
+        if (!hasSsh(node) || !(safePort >= 1 && safePort <= 65535)) return down;
 
         const ssh = new NodeSSH(node);
         try {
             await ssh.connect();
-            // ss -tnH: -t=tcp, -n=numeric, -H=no header; count lines = count of ESTABLISHED connections
-            const result = await ssh.exec(`ss -tnH state established '( sport = :${port} )' | wc -l`);
-            const count = parseInt((result.stdout || '0').trim(), 10);
-            return count > 0;
-        } catch {
-            return false;
+            const result = await ssh.exec(`ss -tinH state established '( sport = :${safePort} )'`);
+            return parseTunnelSockets(result.stdout, peers);
+        } catch (err) {
+            return { ...down, failure: `Tunnel check over SSH failed: ${err.message}` };
         } finally {
             ssh.disconnect();
         }

@@ -12,6 +12,31 @@
             <input type="text" id="sshUsername" name="ssh.username" value="<%= node?.ssh?.username || 'root' %>">
         </div>
     </div>
+    <%
+        const sshRouteValue = node?.ssh?.route || 'direct';
+        const sshJumpValue = String(node?.ssh?.jumpNode || '');
+        const sshJumpNodes = (candidateNodes || []).filter(c => c.type !== 'cdn' && c.type !== 'virtual' && String(c._id) !== String(node?._id || ''));
+    %>
+    <div class="form-row">
+        <div class="form-group">
+            <label for="sshRoute"><%= t('nodes.sshRoute') %></label>
+            <select id="sshRoute" name="ssh.route" onchange="document.getElementById('sshJumpGroup').style.display = this.value === 'jump' ? '' : 'none'">
+                <option value="direct" <%= sshRouteValue === 'direct' ? 'selected' : '' %>><%= t('nodes.sshRouteDirect') %></option>
+                <option value="ipv6" <%= sshRouteValue === 'ipv6' ? 'selected' : '' %>><%= t('nodes.sshRouteIpv6') %></option>
+                <option value="jump" <%= sshRouteValue === 'jump' ? 'selected' : '' %>><%= t('nodes.sshRouteJump') %></option>
+            </select>
+            <small class="hint"><%= t('nodes.sshRouteHint') %></small>
+        </div>
+        <div class="form-group" id="sshJumpGroup" style="<%= sshRouteValue === 'jump' ? '' : 'display:none' %>">
+            <label for="sshJumpNode"><%= t('nodes.sshJumpNode') %></label>
+            <select id="sshJumpNode" name="ssh.jumpNode">
+                <option value="">—</option>
+                <% sshJumpNodes.forEach(c => { %>
+                <option value="<%= c._id %>" <%= String(c._id) === sshJumpValue ? 'selected' : '' %>><%= c.flag ? c.flag + ' ' : '' %><%= c.name %></option>
+                <% }); %>
+            </select>
+        </div>
+    </div>
     <div class="form-group">
         <div class="nf-label-row">
             <label for="sshPassword"><%= t('nodes.sshPassword') %> <%= node?.ssh?.password ? t('nodes.sshPasswordSet') : '' %></label>
@@ -50,6 +75,11 @@
         </div>
     </div>
     <% if (node?._id) { %>
+    <div class="form-group">
+        <button type="button" id="checkSshBtn" class="btn btn-secondary"><%= t('nodes.sshCheck') %></button>
+        <span id="checkSshStatus" style="margin-left: 10px; font-size: 13px;"></span>
+        <small class="hint" style="display: block; margin-top: 6px;"><%= t('nodes.sshCheckHint') %></small>
+    </div>
     <div class="form-group" id="generateSshKeyGroup">
         <small class="hint" style="display: block; margin-bottom: 8px;"><%= t('nodes.generateSshKeyHint') %></small>
         <button type="button" id="generateSshKeyBtn" class="btn btn-secondary">

@@ -298,7 +298,11 @@ Verdicts: `net_unreachable`, `handshake_failed`, `auth_rejected`, `tunnel_no_dat
 
 **Available Actions:** `create` | `update` | `delete` | `deploy` | `undeploy` | `reconnect`
 
-`data.ipVersion` (`4` or `6`, default `4`) picks how the two nodes of the link connect. With `6` the dialing node connects to the IPv6 of the listening node: the portal for `reverse`, the bridge for `forward`. Set that address first with `manage_node` → `update` → `data.ipv6`. IPv6 is not available with `mKCP`. Clients and panel SSH keep using IPv4.
+`data.ipVersion` (`4` or `6`, default `4`) picks how the two nodes of the link connect. With `6` the dialing node connects to the IPv6 of the listening node: the portal for `reverse`, the bridge for `forward`. Set that address first with `manage_node` → `update` → `data.ipv6`. IPv6 is not available with `mKCP`. Clients keep using IPv4.
+
+`data.manualBridge: true` is for a bridge the panel cannot reach over SSH: the panel configures only the portal. The install script contains tunnel keys, so it is available in the panel and REST but not through MCP.
+
+After a verified `reverse` deploy the old Xray of a pure bridge is stopped. Pass `keepOldXray: true` to keep it running.
 
 <details>
 <summary>📖 Example: Reverse link over IPv6</summary>

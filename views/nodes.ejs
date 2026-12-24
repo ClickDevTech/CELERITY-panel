@@ -206,6 +206,9 @@ function nodeMetaFor(node) {
                                     <%= node.status %>
                                 </span>
                             <% } %>
+                            <% if (reachabilityOf(node) === 'cascade') { %>
+                            <span class="badge badge-success" title="<%= t('nodes.viaCascadeHint') %>"><%= t('nodes.viaCascade') %></span>
+                            <% } %>
                             <% if (!node.active) { %>
                             <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>"><%= t('nodes.off') %></span>
                             <% } else { %>
@@ -257,6 +260,9 @@ function nodeMetaFor(node) {
                                 <span class="node-info-badge badge-agent-<%= node.agentStatus || 'unknown' %>" title="<%= t('nodes.agentStatus') %>">
                                     <i class="ti ti-cpu"></i> <%= node.agentStatus || 'unknown' %>
                                 </span>
+                                <% if (node.xrayStandby) { %>
+                                <span class="node-info-badge" title="<%= t('nodes.xrayStandbyHint') %>"><i class="ti ti-player-pause"></i> <%= t('nodes.xrayStandby') %></span>
+                                <% } %>
                                 <% const rgState = node.xray?.realityGuard?.status; %>
                                 <% if (node.xray?.realityGuard?.mode !== 'off' && (rgState === 'dead' || rgState === 'no_candidate')) { %>
                                 <span class="node-info-badge badge-agent-offline"
@@ -360,6 +366,9 @@ function nodeMetaFor(node) {
                             <span class="badge badge-<%= node.status === 'online' ? 'success' : (node.status === 'error' ? 'danger' : 'warning') %>" data-node-status-badge data-node-id="<%= node._id %>">
                                 <%= node.status %>
                             </span>
+                            <% } %>
+                            <% if (reachabilityOf(node) === 'cascade') { %>
+                            <span class="badge badge-success" title="<%= t('nodes.viaCascadeHint') %>"><%= t('nodes.viaCascade') %></span>
                             <% } %>
                             <% if (!node.active) { %>
                             <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>"><%= t('nodes.off') %></span>
@@ -686,6 +695,14 @@ function nodeMetaFor(node) {
                 </details>
                 <div class="form-hint" id="linkSubscriptionForwardHint" style="display:none">
                     <i class="ti ti-info-circle"></i> <%= t('network.subscriptionForwardHint') %>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-checkbox">
+                        <input type="checkbox" name="manualBridge">
+                        <span><%= t('network.map.manual.toggle') %></span>
+                    </label>
+                    <div class="form-hint" style="margin-top:3px"><%= t('network.map.manual.toggleHint') %></div>
                 </div>
 
                 <div class="form-actions">

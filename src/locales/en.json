@@ -251,6 +251,21 @@
     "logsDisconnected": "Disconnected"
   },
   "nodes": {
+    "viaCascade": "via cascade",
+    "viaCascadeHint": "The panel cannot reach the node directly, but its cascade link is up and carries traffic",
+    "xrayStandby": "Xray stopped",
+    "xrayStandbyHint": "The main Xray is stopped because the node works as a cascade bridge. It starts again when the link is removed",
+    "sshRoute": "How to connect over SSH",
+    "sshRouteDirect": "Directly, by the main address",
+    "sshRouteIpv6": "By the IPv6 address",
+    "sshRouteJump": "Through another node",
+    "sshRouteHint": "Choose another way if the panel cannot reach this server directly.",
+    "sshJumpNode": "Connect through",
+    "sshCheck": "Check SSH",
+    "sshCheckHint": "Uses the saved settings, so save the changes first.",
+    "sshChecking": "Connecting...",
+    "sshCheckOk": "SSH works ({ms} ms)",
+    "sshCheckFailed": "SSH does not work",
     "title": "Nodes",
     "addNode": "Add Node",
     "editNode": "Edit Node",
@@ -1872,6 +1887,7 @@
     "tb": "TB"
   },
   "outbounds": {
+    "tunnelHint": "<code>tunnel(…)</code> sends matching traffic only through the cascade. If no tunnel is up, that traffic is blocked. For the rest to go directly, add <code>direct(all)</code> at the end.",
     "title": "Traffic Filtering",
     "pageDesc": "Rules determine what to block, allow, or redirect through a proxy.",
     "presets": "Presets",
@@ -2140,6 +2156,28 @@
     "internetExitDesc": "Internet exit point",
     "internetExit": "Internet Exit",
     "map": {
+      "reach": {
+        "cascade": "Works through the cascade",
+        "cascadeDesc": "The panel cannot reach the node directly, but its cascade link is up and carries traffic."
+      },
+      "oldXray": {
+        "warning": "Once the tunnel is up, the old Xray on these nodes will be stopped: {names}. Clients connected to them directly will be disconnected.",
+        "stopped": "Old Xray stopped on {name}",
+        "kept": "Old Xray on {name} keeps running: {reason}",
+        "standby": "Stopped",
+        "standbyDesc": "The node works as a cascade bridge. Xray starts again when the link is removed."
+      },
+      "manual": {
+        "toggle": "Manual installation on the Bridge",
+        "toggleHint": "For a server the panel cannot reach over SSH. You run a ready script there yourself, and the panel only configures the Portal.",
+        "title": "Manual installation",
+        "outdated": "The config on the Bridge is outdated",
+        "desc": "Copy the script and run it as root on {name}. It contains tunnel keys, so do not share it.",
+        "copy": "Copy config",
+        "copied": "Script copied. Run it as root on {name}",
+        "copyFailed": "The browser did not allow copying",
+        "cleanup": "Run this command on the Bridge to stop the tunnel service:"
+      },
       "viewChains": "Chains",
       "viewGraph": "Graph",
       "viewGeo": "Map",

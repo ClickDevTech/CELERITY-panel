@@ -167,8 +167,8 @@ function link(id, mode, transport, security, protocol = 'vless') {
     return doc;
 }
 
-function mainWith(apply) {
-    const cfg = JSON.parse(gen.generateXrayConfig(portal, []));
+function mainWith(apply, aclRules = [], outbounds = []) {
+    const cfg = JSON.parse(gen.generateXrayConfig({ ...portal, aclRules, outbounds }, []));
     apply(cfg);
     gen.ensurePrivateIpBlock(cfg);
     return cfg;
@@ -189,6 +189,11 @@ function buildCases() {
     add('node-reality-tcp', null, () => gen.generateXrayConfig(portal, []));
     add('node-none-xhttp', null, () => gen.generateXrayConfig(
         node('64b0000000000000000000b1', 'n2', '45.10.20.31', { security: 'none', transport: 'xhttp', xhttpPath: '/api' }), []));
+
+    add('node-proxy-outbounds', null, () => mainWith(() => {}, ['proxy(example.com)', 'http(all)'], [
+        { name: 'socks', type: 'socks5', addr: '45.10.20.40:1080', username: 'u', password: 'p' },
+        { name: 'http', type: 'http', addr: '45.10.20.40:3128', username: 'u', password: 'p' },
+    ]));
 
     let n = 0;
     for (const transport of ['tcp', 'ws', 'grpc', 'xhttp', 'kcp']) {
@@ -228,6 +233,22 @@ function buildCases() {
     ]) {
         add(`rev-portal-multi-exit${suffix}`, exitsMin,
             () => mainWith(cfg => gen.applyReversePortal(cfg, exits, ['vless-in'], settings)));
+    }
+
+    // ACL rules tunnel(...): one exit, several exits per strategy, forward chain, no cascade.
+    const rules = ['tunnel(example.com)', 'tunnel(geoip:private)', 'tunnel(port:443)', 'tunnel(protocol:bittorrent)'];
+    const single = link('64f0000000000000000000b1', 'reverse', 'tcp', 'reality');
+    const fwdExit = link('64f0000000000000000000b2', 'forward', 'tcp', 'reality');
+    add('acl-tunnel-no-cascade', null, () => mainWith(() => {}, [...rules, 'tunnel(all)']));
+    for (const [suffix, tail] of [['', []], ['-all', ['tunnel(all)']], ['-rest-direct', ['direct(all)']]]) {
+        const acl = [...rules, ...tail];
+        add(`acl-tunnel-rev${suffix}`, linkXrayRequirement(single)?.version || null,
+            () => mainWith(cfg => gen.applyReversePortal(cfg, [single], ['vless-in']), acl));
+        add(`acl-tunnel-fwd${suffix}`, null, () => mainWith(cfg => gen.applyForwardChain(cfg, [fwdExit], ['vless-in']), acl));
+        for (const balancerStrategy of ['random', 'leastPing', 'leastLoad']) {
+            add(`acl-tunnel-multi-${balancerStrategy}${suffix}`, exitsMin,
+                () => mainWith(cfg => gen.applyReversePortal(cfg, exits, ['vless-in'], { publishMode: 'both', balancerStrategy }), acl));
+        }
     }
     return { configs, variants, multiExitMin: exitsMin };
 }
@@ -343,6 +364,7 @@ async function runE2e(coreDir, variant, caFile, httpPort, internalPort, tmpDir) 
     let tail;
     if (link.mode === 'forward') {
         gen.applyForwardChain(head, [{ ...link, bridgeNode: local }], ['client-in']);
+        gen.flattenOutboundServers(head, path.basename(coreDir));
         tail = JSON.parse(gen.generateForwardHopConfig(link));
     } else {
         gen.applyReversePortal(head, [link], ['client-in']);
@@ -416,6 +438,8 @@ function prepareSniFront(entry, tmpDir) {
  *   routes: route 1 must reach A and route 2 must reach B.
  *   leastPing/leastLoad: only A runs; the balanced entry (route 0) must keep
  *   working, which a random balancer over a dead exit would not.
+ *   acl-tunnel: `tunnel(...)` on a random portal with only A alive; when A
+ *   stops too, the traffic must be blocked while `direct(all)` keeps working.
  */
 async function runMultiExitE2e(coreDir, scenario, caFile, pages, tmpDir) {
     const local = { ...exit, ip: '127.0.0.1' };
@@ -428,10 +452,11 @@ async function runMultiExitE2e(coreDir, scenario, caFile, pages, tmpDir) {
     const useFront = scenario === 'front-sni';
     if (useFront) socks.push(await freePort());
     const pinned = useFront || scenario === 'inbound-routes';
+    const aclTunnel = scenario === 'acl-tunnel';
     const bothExits = pinned || scenario === 'routes';
     const settings = bothExits
         ? { publishMode: 'both' }
-        : { publishMode: 'both', balancerStrategy: scenario, fallback: 'block', probeUrl: `http://127.0.0.1:${pages.a}/`, probeInterval: '2s' };
+        : { publishMode: 'both', balancerStrategy: aclTunnel ? 'random' : scenario, fallback: aclTunnel ? 'direct' : 'block', probeUrl: `http://127.0.0.1:${pages.a}/`, probeInterval: '2s' };
 
     let portalCfg = {
         log: { loglevel: 'warning' },
@@ -461,6 +486,15 @@ async function runMultiExitE2e(coreDir, scenario, caFile, pages, tmpDir) {
             { inboundId: 'main', linkId: exitLinks[0]._id }, { inboundId: 'second', linkId: exitLinks[1]._id },
         ] };
         portalCfg = JSON.parse(gen.generateXrayConfig(entry, [{ userId: 'matrix', xrayUuid: USER_UUID }]));
+    }
+    if (aclTunnel) {
+        const entry = node(portal._id, 'entry', '127.0.0.1', { security: 'none', apiPort: await freePort() });
+        entry.port = portalPort;
+        entry.aclRules = [`tunnel(port:${pages.direct})`, 'direct(all)'];
+        portalCfg = JSON.parse(gen.generateXrayConfig(entry, [{ userId: 'matrix', xrayUuid: USER_UUID }]));
+        // Let the portal itself open the pages, or a leak would look like a block.
+        const direct = portalCfg.outbounds.find(o => o.tag === 'direct');
+        direct.settings = { ...direct.settings, finalRules: [{ action: 'allow' }] };
     }
     gen.applyReversePortal(portalCfg, exitLinks, pinned ? ['vless-in', 'second-in'] : ['vless-in'], settings);
     const clientCfg = {
@@ -548,6 +582,19 @@ async function runMultiExitE2e(coreDir, scenario, caFile, pages, tmpDir) {
                 return `FAIL: ${verdict}${tailLines ? `: ${tailLines.slice(0, 400)}` : ''}`;
             }
         }
+        if (aclTunnel) {
+            const directWorks = async () => ((await socksGet(socks[0], pages.b)) || '').includes('exit-b');
+            if (!await directWorks()) return 'FAIL: direct(all) does not work next to tunnel(...)';
+            const bridge = procs[1];
+            const stopped = new Promise(resolve => bridge.once('exit', resolve));
+            bridge.kill();
+            await stopped;
+            for (let i = 0; i < 6; i++) {
+                if ((await fetchVia(0)).includes('celerity-e2e-ok')) return 'FAIL: tunnel(...) traffic left the portal without a tunnel';
+                await sleep(1000);
+            }
+            if (!await directWorks()) return 'FAIL: direct(all) stopped working with the tunnel down';
+        }
         if (front && (await fetchVia(3)).includes('celerity-e2e-ok')) return 'unassigned SNI reached a bridge';
         if (pinned) {
             const bridge = procs[processes.findIndex(([name]) => name === 'bridge-b')];
@@ -600,9 +647,14 @@ async function main() {
     for (const c of configs) {
         results[c.name] = {};
         const file = path.join(tmpDir, `${c.name}.json`);
-        if (!c.genError) fs.writeFileSync(file, JSON.stringify(c.config, null, 2));
         for (const v of versions) {
             if (!required(c.minVersion, v)) continue;
+            if (!c.genError) {
+                // Like a deploy: the outbound format follows the core version.
+                const config = structuredClone(c.config);
+                gen.flattenOutboundServers(config, v);
+                fs.writeFileSync(file, JSON.stringify(config, null, 2));
+            }
             const r = c.genError ? `GEN: ${c.genError}` : runTest(coreDirs[v], file);
             results[c.name][v] = r;
             if (r !== 'OK') failures.push(`${c.name} @ ${v}: ${r}`);
@@ -635,7 +687,7 @@ async function main() {
         const pageServers = ['exit-a', 'exit-b', 'direct'].map(marker => http.createServer((req, res) => res.end(`celerity-e2e-ok ${marker}`)));
         await Promise.all(pageServers.map(s => new Promise(r => s.listen(0, '127.0.0.1', r))));
         const pages = { a: pageServers[0].address().port, b: pageServers[1].address().port, direct: pageServers[2].address().port };
-        const multiRows = ['routes', 'inbound-routes', 'leastPing', 'leastLoad', ...(WITH_CADDY ? ['front-sni'] : [])]
+        const multiRows = ['routes', 'inbound-routes', 'leastPing', 'leastLoad', 'acl-tunnel', ...(WITH_CADDY ? ['front-sni'] : [])]
             .map(scenario => ({ scenario, tag: `multi-exit-${scenario}` }))
             .filter(row => !ONLY || new RegExp(ONLY).test(row.tag));
         for (const { scenario, tag } of multiRows) {

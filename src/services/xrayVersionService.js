@@ -513,6 +513,7 @@ if [ -f "$BACKUP_ROOT/pkg-lock-state" ]; then
     esac
 fi
 if [ -f "$BACKUP_ROOT/was-active" ]; then
+    sysrc xray_enable=YES >/dev/null 2>&1 || echo "WARN: could not enable Xray autostart"
     service xray start </dev/null >/dev/null 2>&1
     sleep 2
     service xray status >/dev/null 2>&1
@@ -531,6 +532,7 @@ systemctl stop xray >/dev/null 2>&1 || true
 install -m 0755 "$BACKUP_ROOT/xray" "$BIN"
 [ -f "$BACKUP_ROOT/config.json" ] && cp -a "$BACKUP_ROOT/config.json" "$CONFIG"
 if [ -f "$BACKUP_ROOT/was-active" ]; then
+    systemctl enable xray >/dev/null 2>&1 || echo "WARN: could not enable Xray autostart"
     systemctl start xray
     sleep 2
     systemctl is-active --quiet xray
@@ -573,6 +575,7 @@ if [ -f "$BACKUP_ROOT/was-active" ]; then
         sleep 2
     fi
     service xray status >/dev/null 2>&1
+    sysrc xray_enable=YES >/dev/null 2>&1 || echo "WARN: could not enable Xray autostart"
 fi
 if [ -f "$BACKUP_ROOT/pkg-lock-state" ]; then
     pkg lock -y xray-core >/dev/null
@@ -598,6 +601,7 @@ if [ -f ${shellQuote(`${backupRoot}/was-active`)} ]; then
         esac
     fi
     systemctl is-active --quiet xray
+    systemctl enable xray >/dev/null 2>&1 || echo "WARN: could not enable Xray autostart"
 fi
 `;
 }
@@ -892,6 +896,13 @@ echo "VERSION=$VERSION"
             appendLog(task, `WARN: cascade link redeploy failed: ${cascadeError}`);
         }
 
+        const manualLinks = await require('../models/cascadeLinkModel')
+            .countDocuments({ bridgeNode: task.nodeId, manualBridge: true, active: true })
+            .catch(() => 0);
+        if (manualLinks > 0) {
+            appendLog(task, 'WARN: xray-bridge on this node is maintained manually, restart it to run the new version: systemctl restart xray-bridge');
+        }
+
         task.step = 'verify';
         conn = await nodeSetup.connectSSH(freshNode);
         // The swap keeps a running Xray alive on the replaced inode, so the
@@ -1055,7 +1066,21 @@ async function startVersionChange(nodeId, version, { onFinish = null } = {}) {
     return taskSnapshot(task);
 }
 
+/**
+ * Write outbound servers of a generated config in the form the node's core
+ * reads. The core is asked for its version only when it matters and is unknown.
+ * @param {Object} config - Parsed Xray config object (mutated in place)
+ * @param {Object} node - HyNode document
+ * @param {string} [version] - target version instead of the installed one
+ */
+async function fitOutboundFormat(config, node, version = '') {
+    if (!(config.outbounds || []).some(o => o.settings?.vnext || o.settings?.servers)) return;
+    const known = version || node.xrayVersion || await detectInstalledVersion(node).catch(() => '');
+    require('./configGenerator').flattenOutboundServers(config, known);
+}
+
 module.exports = {
+    fitOutboundFormat,
     parseVersion,
     normalizeVersion,
     compareVersions,

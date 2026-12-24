@@ -18,6 +18,9 @@ const xrayVersionService = require('../../services/xrayVersionService');
 const { isSameVpsAsPanel } = nodeSetup;
 const NodeSSH = require('../../services/nodeSSH');
 const sshKeyService = require('../../services/sshKeyService');
+const sshRoute = require('../../services/sshRoute');
+const { tunnelRuleError } = require('../../services/nodeConfigFields');
+const { nodeReachability } = require('../../utils/nodeReachability');
 const cache = require('../../services/cacheService');
 const cascadeService = require('../../services/cascadeService');
 const statsService = require('../../services/statsService');
@@ -350,7 +353,7 @@ async function buildProbeSummary() {
 router.get('/nodes', async (req, res) => {
     try {
         const CascadeLink = require('../../models/cascadeLinkModel');
-        const [nodes, groups, linksCount, settings] = await Promise.all([
+        const [nodes, groups, linksCount, settings, liveBridges] = await Promise.all([
             HyNode.find()
                 .populate('groups', 'name color')
                 .populate('cdn.originNode', 'name flag')
@@ -358,6 +361,7 @@ router.get('/nodes', async (req, res) => {
             getActiveGroups(),
             CascadeLink.countDocuments({ active: true }),
             Settings.get(),
+            cascadeService.liveBridgeIds(),
         ]);
 
         // Build a map of IP → protocol count so the template can show dual-protocol badges
@@ -373,6 +377,7 @@ router.get('/nodes', async (req, res) => {
             groups,
             linksCount,
             ipProtocolCount,
+            reachabilityOf: node => nodeReachability(node, liveBridges),
             probeSummary,
             loadBalancingEnabled: !!(settings?.loadBalancing?.enabled),
             panelDomain: config.PANEL_DOMAIN || '',
@@ -521,6 +526,13 @@ router.patch('/nodes/reorder', async (req, res) => {
     }
 });
 
+// SSH route fields of the node form; undefined when the form does not post them.
+function sshRouteInput(body) {
+    return body['ssh.route'] === undefined
+        ? undefined
+        : { route: body['ssh.route'], jumpNode: body['ssh.jumpNode'] };
+}
+
 function sendNodeFormResult(req, res, redirect, error = '', status = error ? 400 : 200) {
     if (req.get('accept')?.includes('application/json')) {
         return res.status(status).json({
@@ -601,6 +613,18 @@ router.post('/nodes', async (req, res) => {
                 privateKey: encryptedPrivateKey || siblingSsh?.privateKey || '',
             };
 
+        if (!isServerlessNode(nodeType)) {
+            const routeInput = await sshRoute.resolveRouteInput(sshRouteInput(req.body), { ip, ipv6: ipv6Input.value });
+            if (routeInput.error) {
+                return sendNodeFormResult(req, res, '/panel/nodes/add', routeInput.error);
+            }
+            // Inherited credentials come with the route they were stored with.
+            const inheritRoute = siblingSsh && (routeInput.fields.route || 'direct') === 'direct';
+            Object.assign(resolvedSsh, inheritRoute
+                ? { route: siblingSsh.route || 'direct', jumpNode: siblingSsh.jumpNode || null }
+                : routeInput.fields);
+        }
+
         const nodeData = {
             name,
             ip: isServerlessNode(nodeType) ? null : ip,
@@ -662,7 +686,7 @@ router.post('/nodes', async (req, res) => {
             }
         } else {
             const hyFields = parseHysteriaFormFields(req.body);
-            const hyValidationError = validateHysteriaFormFields(hyFields);
+            const hyValidationError = validateHysteriaFormFields(hyFields) || tunnelRuleError('hysteria', hyFields.aclRules);
             if (hyValidationError) {
                 return sendNodeFormResult(req, res, '/panel/nodes/add', hyValidationError);
             }
@@ -1222,7 +1246,8 @@ router.post('/nodes/:id', async (req, res) => {
             }
         } else {
             const hyFields = parseHysteriaFormFields(req.body);
-            const hyValidationError = validateHysteriaFormFields(hyFields);
+            const hyValidationError = validateHysteriaFormFields(hyFields)
+                || tunnelRuleError('hysteria', hyFields.aclRules, existingNode.outbounds);
             if (hyValidationError) {
                 return sendNodeFormResult(req, res, `/panel/nodes/${nodeId}`, hyValidationError);
             }
@@ -1242,6 +1267,12 @@ router.post('/nodes/:id', async (req, res) => {
                 return sendNodeFormResult(req, res, `/panel/nodes/${nodeId}`, 'Invalid private key format');
             }
             updates['ssh.privateKey'] = cryptoService.encrypt(rawKey);
+        }
+        const routeError = isServerlessNode(nodeType)
+            ? (!isServerlessNode(existingNode) && await sshRoute.jumpUsageError(nodeId)) || null
+            : await sshRoute.applyRouteUpdate(updates, sshRouteInput(req.body), existingNode);
+        if (routeError) {
+            return sendNodeFormResult(req, res, `/panel/nodes/${nodeId}`, routeError);
         }
         if (isServerlessNode(nodeType)) {
             delete updates['ssh.port'];
@@ -1301,7 +1332,8 @@ router.post('/nodes/:id', async (req, res) => {
         const sshChanged = updates['ssh.password'] !== undefined
             || updates['ssh.privateKey'] !== undefined
             || updates['ssh.port'] !== undefined
-            || updates['ssh.username'] !== undefined;
+            || updates['ssh.username'] !== undefined
+            || updates['ssh.route'] !== undefined;
         const ipUnchanged = String(existingNode.ip || '') === String(previousIp || '');
         if (sshChanged && previousIp && ipUnchanged) {
             const updatedNode = await HyNode.findById(nodeId).select('ip ssh').lean();
@@ -1655,6 +1687,8 @@ router.post('/nodes/:id/outbounds', async (req, res) => {
         if (aclInlineState.editable) {
             aclRules = parseAclRulesInput(rawBody.aclRules);
         }
+        const tunnelError = tunnelRuleError(node.type, aclRules, outbounds);
+        if (tunnelError) throw new Error(tunnelError);
         
         await HyNode.findByIdAndUpdate(req.params.id, {
             $set: { outbounds, aclRules },
@@ -1809,6 +1843,9 @@ router.post('/nodes/:id/restart', async (req, res) => {
 
         if (isServerlessNode(node)) {
             return res.status(400).json({ error: 'This node type has no remote service to restart' });
+        }
+        if (node.xrayStandby) {
+            return res.status(409).json({ error: 'The main Xray is stopped on purpose: this node works as a cascade bridge. Undeploy its link to start it again' });
         }
 
         // Xray nodes with agent: restart + sync through the agent API

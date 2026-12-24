@@ -136,6 +136,9 @@ export function createInspector(el, { store, actions, onGoto, onClose, openAdvan
                 n.lastError ? [h('br'), n.lastError] : null,
                 n.lastSync ? h('span.meta', null, t('map.lastSync', { when: ago(n.lastSync) })) : null,
                 h('div.actions', null, linkBtn('.sm.warn', 'external-link', t('openNode'), nodeUrl(id)))));
+        } else if (n.reachability === 'cascade') {
+            alert = h('div.nm-alert.muted', null, icon('route'), h('div.msg', null,
+                h('b', null, t('map.reach.cascade')), h('br'), t('map.reach.cascadeDesc')));
         } else if (n.status === 'offline') {
             alert = h('div.nm-alert.muted', null, icon('plug-connected-x'), h('div.msg', null,
                 h('b', null, t('map.alert.nodeOffline')),
@@ -182,6 +185,7 @@ export function createInspector(el, { store, actions, onGoto, onClose, openAdvan
                 chainsBlock,
                 h('div.nm-props', null,
                     prop('info-circle', t('map.prop.role'), roleName(role), roleDesc(role)),
+                    n.xrayStandby ? prop('player-pause', 'Xray', t('map.oldXray.standby'), t('map.oldXray.standbyDesc')) : null,
                     n.domain ? prop('world-www', t('map.prop.domain'), h('span.mono', null, n.domain)) : null,
                     n.country ? prop('flag', t('map.prop.country'), n.country) : null,
                     cdns.length ? prop('cloud', 'CDN', cdns.map(c => c.domain || c.label).join(', ')) : null)),
@@ -266,6 +270,13 @@ export function createInspector(el, { store, actions, onGoto, onClose, openAdvan
             alert = h('div.nm-alert.warn', null, icon('loader-2', 'nm-spin'), h('div.msg', null, t('map.alert.linkSyncing')));
         }
 
+        const manual = l.manualBridge
+            ? h(`div.nm-alert.${l.manualConfigState === 'outdated' ? 'warn' : 'muted'}`, null, icon('clipboard-text'), h('div.msg', null,
+                h('b', null, t(l.manualConfigState === 'outdated' ? 'map.manual.outdated' : 'map.manual.title')), h('br'),
+                t('map.manual.desc', { name: tName }),
+                h('div.actions', null, actBtn('.sm', 'copy', t('map.manual.copy'), () => actions.copyBridgeConfig(l.id)))))
+            : null;
+
         const sub = [
             statusPill(l.status),
             l.status === 'online' && typeof l.latencyMs === 'number' ? h('span.mono', null, ms(l.latencyMs)) : null,
@@ -276,6 +287,7 @@ export function createInspector(el, { store, actions, onGoto, onClose, openAdvan
             head(icon(modeIcon(l.mode)), 'edge', l.label || `${sName} → ${tName}`, sub),
             h('div.nm-insp-body', null,
                 alert,
+                manual,
                 h('div', null, h('div.nm-sec-title', null, t('routePath')), hops(chain, l.id)),
                 h('div.nm-props', null,
                     prop('route', t('map.prop.mode'), isFwd ? 'Forward' : 'Reverse',

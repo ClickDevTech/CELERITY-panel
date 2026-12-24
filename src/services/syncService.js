@@ -24,6 +24,7 @@ const { collectCdnDependentUsers, cdnOriginSyncNeeded, cdnOriginIdsForSync } = r
 const logger = require('../utils/logger');
 const axios = require('axios');
 const https = require('https');
+const net = require('net');
 const config = require('../../config');
 const webhook = require('./webhookService');
 const nodeSetup = require('./nodeSetup');
@@ -51,6 +52,11 @@ const AGENT_READY_BACKOFF_MS = [150, 300, 600, 1000];
 const AGENT_TRANSIENT_ERROR_CODES = new Set([
     'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EPIPE',
 ]);
+
+// Nodes with an IPv6 address: how long the panel waits for a TCP connection
+// before trying the other family, and how long it keeps using the answer.
+const AGENT_CONNECT_PROBE_MS = 3000;
+const AGENT_HOST_TTL_MS = 5 * 60 * 1000;
 
 // A failing full sync must not be retried by every health tick.
 const AGENT_RESYNC_COOLDOWN_MS = 10 * 60 * 1000;
@@ -135,6 +141,69 @@ async function ensureManualKeyLoaded(node) {
     } catch (err) {
         logger.warn(`[Sync] Failed to lazy-load manualKey for node ${node.name || node._id}: ${err.message}`);
     }
+}
+
+/** Whether a TCP connection to host:port opens within `timeoutMs`. */
+function canConnect(host, port, timeoutMs) {
+    return new Promise(resolve => {
+        const socket = net.connect({ host, port });
+        const finish = ok => {
+            socket.destroy();
+            resolve(ok);
+        };
+        socket.setTimeout(timeoutMs, () => finish(false));
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => finish(false));
+    });
+}
+
+/**
+ * Upload the main Xray config over an open SSH session, pin its permissions and
+ * let the node's own core parse it. A refused config is replaced by the previous
+ * one, which stays next to it as config.json.prev until the caller removes it.
+ * Autostart is enabled here, so every config push repairs a disabled unit.
+ * @returns {Promise<string|null>} why Xray refused the config, or null
+ * @throws when the upload fails or the service user cannot read the config
+ */
+async function uploadXrayConfig(ssh, node, content) {
+    const configPath = '/usr/local/etc/xray/config.json';
+    // systemd does not roll a failed start back, so without a copy a rejected
+    // config leaves the node with nothing to fall back to. -p keeps owner and
+    // mode, so a rollback via mv restores a file the service user can read.
+    await ssh.exec(`cp -fp ${configPath} ${configPath}.prev 2>/dev/null || true`);
+    await ssh.uploadContent(content, configPath);
+
+    // Xray parses the config only at startup, so a config it rejects turns a
+    // restart into an outage. -test parses and exits without touching the
+    // running instance. A node without the binary at the expected path skips
+    // the check: there is nothing to protect there yet. Permissions are pinned
+    // in the same round-trip; exit code 90 marks a permission failure, which a
+    // rollback would not fix.
+    const osFamily = nodeOsFamily(node);
+    const perms = osFamily === 'freebsd'
+        ? nodeSetup.buildXrayPermsScript('/usr/local/etc/xray', 'freebsd')
+        : nodeSetup.XRAY_PERMS_SNIPPET;
+    const test = await ssh.exec(
+        `PERMS_OUT="$(${perms} 2>&1)" || { echo "$PERMS_OUT"; exit ${XRAY_PERMS_FAILED_CODE}; }; `
+        + `[ -x ${XRAY_BIN} ] || exit 0; ${XRAY_BIN} run -test -config ${configPath} 2>&1`
+    );
+    if (test.code !== 0) {
+        const reason = String(test.stdout || test.stderr || '')
+            .trim().split('\n').slice(-3).join(' ').slice(0, 300);
+        if (test.code === XRAY_PERMS_FAILED_CODE) {
+            throw new Error(`config is not readable by the Xray service user: ${reason}`);
+        }
+        await ssh.exec(`mv -f ${configPath}.prev ${configPath} 2>/dev/null || true`);
+        return reason || 'xray rejected the generated config';
+    }
+
+    try {
+        const enabled = await ssh.exec(buildServiceCommand(osFamily, 'enable', 'xray'));
+        if (enabled.code !== 0) throw new Error(String(enabled.stderr || enabled.stdout || `exit ${enabled.code}`).trim());
+    } catch (err) {
+        logger.warn(`[Xray Sync] Node ${node.name}: could not enable Xray autostart: ${err.message}`);
+    }
+    return null;
 }
 
 async function restorePreviousXrayConfig(node) {
@@ -334,6 +403,7 @@ class SyncService {
         this.lastSyncTime = null;
         this.pendingPushTimers = new Map();
         this.agentResyncAt = new Map();
+        this.agentHosts = new Map(); // nodeId -> { host, ip, ipv6, until }
     }
 
     /**
@@ -344,6 +414,36 @@ class SyncService {
     }
 
     // ==================== XRAY AGENT METHODS ====================
+
+    /**
+     * Address to reach the agent at. A node with an IPv6 address is probed first
+     * and the family that answers is remembered: choosing it before the request
+     * means a request is never sent twice (/restart and /stats must not be).
+     */
+    async _agentHost(node, port) {
+        if (!node.ipv6) return node.ip;
+        const key = String(node._id);
+        const known = this.agentHosts.get(key);
+        if (known && known.until > Date.now() && known.ip === node.ip && known.ipv6 === node.ipv6) return known.host;
+
+        for (const host of [node.ip, node.ipv6]) {
+            if (await canConnect(host, port, AGENT_CONNECT_PROBE_MS)) {
+                this.agentHosts.set(key, { host, ip: node.ip, ipv6: node.ipv6, until: Date.now() + AGENT_HOST_TTL_MS });
+                return host;
+            }
+        }
+        this.agentHosts.delete(key);
+        return node.ip;
+    }
+
+    /**
+     * Report a node as offline. `viaCascade` tells receivers that the panel lost
+     * the node while its cascade link still carries traffic.
+     */
+    async _emitNodeOffline(node, lastError) {
+        const viaCascade = await require('./cascadeService').isLiveBridge(node._id).catch(() => false);
+        webhook.emit(webhook.EVENTS.NODE_OFFLINE, { nodeId: node._id, name: node.name, lastError, viaCascade });
+    }
 
     /**
      * Make an authenticated HTTP request to the CC Agent on a node.
@@ -361,7 +461,8 @@ class SyncService {
         }
 
         const protocol = useTls ? 'https' : 'http';
-        const url = `${protocol}://${node.ip}:${port}${path}`;
+        const host = await this._agentHost(node, port);
+        const url = `${protocol}://${net.isIPv6(host) ? `[${host}]` : host}:${port}${path}`;
 
         const options = {
             method,
@@ -382,7 +483,13 @@ class SyncService {
             options.httpsAgent = selfSignedAgent;
         }
 
-        const response = await axios(options);
+        let response;
+        try {
+            response = await axios(options);
+        } catch (error) {
+            this.agentHosts.delete(String(node._id));
+            throw error;
+        }
 
         if (response.status === 401) {
             throw new Error(`[Agent] Unauthorized — check agentToken for node ${node.name}`);
@@ -520,7 +627,7 @@ class SyncService {
             if (failures >= HEALTH_FAILURE_THRESHOLD && prevNode?.status === 'online') {
                 await HyNode.updateOne({ _id: node._id }, { $set: { status: 'offline', onlineUsers: 0 } });
                 await invalidateNodesCache();
-                webhook.emit(webhook.EVENTS.NODE_OFFLINE, { nodeId: node._id, name: node.name, lastError: error.message });
+                await this._emitNodeOffline(node, error.message);
                 logger.warn(`[Agent] ${node.name}: marked offline after ${failures} consecutive failures`);
             }
             return { online: false };
@@ -704,6 +811,7 @@ class SyncService {
 
         // geoip:private block must be last, after all cascade rules
         configGenerator.ensurePrivateIpBlock(configObj);
+        await require('./xrayVersionService').fitOutboundFormat(configObj, node, filterOpts.version);
         return JSON.stringify(configObj, null, 2);
     }
 
@@ -719,8 +827,23 @@ class SyncService {
         return this.applyCascadeLinks(node, configContent, { version, dryRun: true });
     }
 
+    /**
+     * The main Xray of this node was stopped on purpose (see
+     * cascadeService._standbyMainXray), so there is nothing to push. Counts as
+     * success; only the status left at `syncing` by the caller is settled.
+     */
+    async _skipStandbySync(node, report) {
+        logger.info(`[Xray Sync] Node ${node.name}: main Xray is stopped while the node is a cascade bridge, skipped`);
+        if (report) report.skipped = 'standby';
+        const health = node.xray?.agentToken ? await this.checkXrayAgentHealth(node) : { online: false };
+        if (!health.online) await HyNode.updateOne({ _id: node._id }, { $set: { status: 'offline' } });
+        await invalidateNodesCache();
+        return true;
+    }
+
     async updateXrayNodeConfig(node, { lockHeld = false, report = null } = {}) {
         const lockKey = String(node?._id || '');
+        if (node?.xrayStandby) return this._skipStandbySync(node, report);
         if (!lockHeld && !nodeSetupLock.acquire(lockKey, 'Xray config sync')) {
             throw new Error(`Node is busy: ${nodeSetupLock.holder(lockKey)} is running`);
         }
@@ -817,42 +940,11 @@ class SyncService {
                     }
                 }
 
-                // Xray config always goes to /usr/local/etc/xray/config.json
-                const xrayConfigPath = '/usr/local/etc/xray/config.json';
-                // Keep the running config aside first: systemd does not roll a
-                // failed start back, so without a copy a rejected config leaves
-                // the node with nothing to fall back to.
-                // -p keeps owner and mode, so a rollback via mv restores a
-                // file the service user can still read.
-                await ssh.exec(`cp -fp ${xrayConfigPath} ${xrayConfigPath}.prev 2>/dev/null || true`);
-                await ssh.uploadContent(configContent, xrayConfigPath);
-                logger.info(`[Xray Sync] Node ${node.name}: config uploaded to ${xrayConfigPath}`);
-
-                // Xray parses the config only at startup, so a config it
-                // rejects turns a restart into an outage. -test parses and
-                // exits without touching the running instance. A node without
-                // the binary at the expected path skips the check rather than
-                // failing it — there is nothing to protect there yet.
-                // Permissions are pinned in the same round-trip; exit code 90
-                // marks a permission failure, which a rollback would not fix.
-                const perms = nodeOsFamily(node) === 'freebsd'
-                    ? nodeSetup.buildXrayPermsScript('/usr/local/etc/xray', 'freebsd')
-                    : nodeSetup.XRAY_PERMS_SNIPPET;
-                const test = await ssh.exec(
-                    `PERMS_OUT="$(${perms} 2>&1)" || { echo "$PERMS_OUT"; exit ${XRAY_PERMS_FAILED_CODE}; }; `
-                    + `[ -x ${XRAY_BIN} ] || exit 0; ${XRAY_BIN} run -test -config ${xrayConfigPath} 2>&1`
-                );
-                if (test.code === XRAY_PERMS_FAILED_CODE) {
-                    const reason = String(test.stdout || test.stderr || '')
-                        .trim().split('\n').slice(-3).join(' ').slice(0, 300);
-                    throw new Error(`config is not readable by the Xray service user: ${reason}`);
-                }
-                if (test.code !== 0) {
-                    const reason = String(test.stdout || test.stderr || '')
-                        .trim().split('\n').slice(-3).join(' ').slice(0, 300);
-                    await ssh.exec(`mv -f ${xrayConfigPath}.prev ${xrayConfigPath} 2>/dev/null || true`);
-                    configRejected = reason || 'xray rejected the generated config';
+                configRejected = await uploadXrayConfig(ssh, node, configContent);
+                if (configRejected) {
                     logger.error(`[Xray Sync] Node ${node.name}: config rejected, previous one restored — ${configRejected}`);
+                } else {
+                    logger.info(`[Xray Sync] Node ${node.name}: config uploaded`);
                 }
 
                 // Also refresh cc-agent config when extra inbounds may have
@@ -1233,7 +1325,7 @@ class SyncService {
             if (failures >= HEALTH_FAILURE_THRESHOLD && prevNode?.status === 'online') {
                 await HyNode.updateOne({ _id: node._id }, { $set: { status: 'offline', onlineUsers: 0 } });
                 await invalidateNodesCache();
-                webhook.emit(webhook.EVENTS.NODE_OFFLINE, { nodeId: node._id, name: node.name, lastError: error.message });
+                await this._emitNodeOffline(node, error.message);
                 logger.warn(`[Agent] ${node.name}: marked offline after ${failures} consecutive failures`);
             }
             return 0;
@@ -1279,6 +1371,11 @@ class SyncService {
         for (const originId of cdnOriginIdsForSync(previous, next)) {
             this.schedulePush(originId);
         }
+        // A bridge whose main Xray was stopped has to serve the new front.
+        if (next?.type === 'cdn' && next.active !== false && next.cdn?.originNode) {
+            require('./cascadeService')._restoreMainXray(next.cdn.originNode)
+                .catch(err => logger.warn(`[Xray Sync] CDN origin restore failed: ${err.message}`));
+        }
     }
 
     schedulePush(nodeId, updates = null) {
@@ -1293,7 +1390,13 @@ class SyncService {
             try {
                 const node = await HyNode.findById(nodeId);
                 if (!node || !node.active) return;
-                if (node.cascadeRole === 'bridge') return;
+                if (node.cascadeRole === 'bridge') {
+                    // The Caddy front needs the main Xray that was stopped here.
+                    if (node.xrayStandby && node.xray?.front?.enabled) {
+                        await require('./cascadeService')._restoreMainXray(node._id);
+                    }
+                    return;
+                }
 
                 const hasSsh = !!(node.ssh?.password || node.ssh?.privateKey);
                 const hasAgent = !!(node.xray && node.xray.agentToken);
@@ -1629,7 +1732,7 @@ class SyncService {
             if (failures >= HEALTH_FAILURE_THRESHOLD && prevNode?.status === 'online') {
                 await HyNode.updateOne({ _id: node._id }, { $set: { status: 'offline', onlineUsers: 0 } });
                 await invalidateNodesCache();
-                webhook.emit(webhook.EVENTS.NODE_OFFLINE, { nodeId: node._id, name: node.name, lastError: error.message });
+                await this._emitNodeOffline(node, error.message);
                 logger.warn(`[Stats] ${node.name}: marked offline after ${failures} consecutive failures`);
             }
             return 0;
@@ -1800,6 +1903,9 @@ class SyncService {
 
 const _service = new SyncService();
 _service.ensureManualKeyLoaded = ensureManualKeyLoaded;
+_service.uploadXrayConfig = uploadXrayConfig;
+_service.restorePreviousXrayConfig = restorePreviousXrayConfig;
+_service.removePreviousXrayConfig = removePreviousXrayConfig;
 _service.checkPanelCertRotation = function() {
     return checkPanelCertRotation(_service);
 };

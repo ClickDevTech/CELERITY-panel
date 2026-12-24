@@ -10,10 +10,55 @@ const CASCADE_KCP_PROPERTIES = {
 };
 
 const CASCADE_IP_VERSION_PROPERTY = {
-    ipVersion: { type: 'integer', enum: [4, 6], default: 4, description: 'Address family of the node-to-node tunnel. 6 dials the IPv6 of the listening node (portal for reverse, bridge for forward), which must be set on that node. Not available with mKCP. Clients and panel SSH keep using IPv4.' },
+    ipVersion: { type: 'integer', enum: [4, 6], default: 4, description: 'Address family of the node-to-node tunnel. 6 dials the IPv6 of the listening node (portal for reverse, bridge for forward), which must be set on that node. Not available with mKCP. Clients keep using IPv4.' },
 };
 
-const NODE_IPV6_DESCRIPTION = 'Public IPv6 of the server, dialed only by cascade links with ipVersion=6. Must be a global unicast address (2000::/3); stored in canonical form. Empty string clears it, which is refused (409) while an active IPv6 link listens on this node.';
+const CASCADE_MANUAL_BRIDGE_PROPERTY = {
+    manualBridge: { type: 'boolean', default: false, description: 'The operator installs xray-bridge by hand and the panel configures only the portal. Ignored when the bridge runs a Forward hop in its main Xray config. See GET /cascade/links/{id}/bridge-config.' },
+};
+
+const KEEP_OLD_XRAY_BODY = {
+    required: false,
+    content: { 'application/json': { schema: { type: 'object', properties: {
+        keepOldXray: { type: 'boolean', default: false, description: 'Keep the main Xray of a pure reverse bridge running. By default it is stopped once the tunnel is verified.' },
+    } } } },
+};
+
+const OLD_XRAY_PROPERTY = {
+    oldXray: {
+        type: 'array',
+        description: 'What happened to the main Xray of each bridge.',
+        items: { type: 'object', properties: {
+            node: { type: 'string' },
+            disabled: { type: 'boolean' },
+            reason: { type: 'string', description: 'Why it keeps running, when disabled is false.' },
+        } },
+    },
+};
+
+const BRIDGE_CLEANUP_PROPERTIES = {
+    manualCleanup: { type: 'string', example: 'systemctl disable --now xray-bridge', description: 'Command to run on a manually installed bridge.' },
+    warning: { type: 'string', description: 'A problem that did not stop the operation.' },
+};
+
+const NODE_REACHABILITY_PROPERTY = {
+    reachability: { type: 'string', enum: ['direct', 'cascade', 'none'], nullable: true, readOnly: true, description: 'direct: the node answers the panel. cascade: it does not, but its cascade link is online. none: neither. null for virtual and cdn nodes.' },
+};
+
+const NODE_SSH_SCHEMA = {
+    type: 'object',
+    description: 'SSH credentials: password or privateKey. Ignored for virtual and cdn nodes.',
+    properties: {
+        port: { type: 'integer', default: 22 },
+        username: { type: 'string', default: 'root' },
+        password: { type: 'string', writeOnly: true },
+        privateKey: { type: 'string', writeOnly: true },
+        route: { type: 'string', enum: ['direct', 'ipv6', 'jump'], default: 'direct', description: 'How the panel connects: by ip, by ipv6, or through jumpNode (one hop). Omit on update to keep the stored route.' },
+        jumpNode: { type: 'string', nullable: true, description: 'Node ID used when route is jump. It must have SSH credentials and be on another server.' },
+    },
+};
+
+const NODE_IPV6_DESCRIPTION = 'Public IPv6 of the server, used by cascade links with ipVersion=6, by SSH with ssh.route=ipv6, and for the agent when it does not answer over ip. Must be a global unicast address (2000::/3); stored in canonical form. Empty string clears it, which is refused (409) while an active IPv6 link listens on this node.';
 
 // Reverse links only; ignored for forward chains. routeId is allocated by the panel.
 const CASCADE_PUBLISH_PROPERTIES = {
@@ -307,7 +352,7 @@ Serverless node types require their corresponding \`virtual\` or \`cdn\` object.
                 statsPort: { type: 'integer', example: 9999, description: 'Hysteria stats API port.' },
                 groups: { type: 'array', items: { type: 'string' }, example: ['64a1b2c3d4e5f6a7b8c9d0e1'], description: 'Server group ObjectIds.' },
                 maxOnlineUsers: { type: 'integer', example: 0, description: '0 = unlimited.' },
-                ssh: { type: 'object', description: 'SSH credentials. Password or privateKey can be provided. Ignored for virtual nodes.' },
+                ssh: NODE_SSH_SCHEMA,
                 xray: { $ref: '#/components/schemas/XrayConfig' },
                 virtual: { $ref: '#/components/schemas/VirtualConfig' },
                 cdn: { $ref: '#/components/schemas/CdnConfig' },
@@ -340,7 +385,7 @@ omitted from \`cdn\` are preserved.`,
                 subscriptionVariants: { type: 'string', enum: ['both', 'tls', 'hopping'] },
                 statsPort: { type: 'integer' },
                 groups: { type: 'array', items: { type: 'string' } },
-                ssh: { type: 'object' },
+                ssh: NODE_SSH_SCHEMA,
                 paths: { type: 'object' },
                 settings: { type: 'object' },
                 active: { type: 'boolean' },
@@ -371,6 +416,7 @@ omitted from \`cdn\` are preserved.`,
                 ...CASCADE_IP_VERSION_PROPERTY,
                 ...CASCADE_KCP_PROPERTIES,
                 ...CASCADE_PUBLISH_PROPERTIES,
+                ...CASCADE_MANUAL_BRIDGE_PROPERTY,
                 autoDeploy: { type: 'boolean', example: false, description: 'Deploy the chain after creating the link.' },
             },
         },
@@ -388,6 +434,7 @@ omitted from \`cdn\` are preserved.`,
                 ...CASCADE_IP_VERSION_PROPERTY,
                 ...CASCADE_KCP_PROPERTIES,
                 ...CASCADE_PUBLISH_PROPERTIES,
+                ...CASCADE_MANUAL_BRIDGE_PROPERTY,
                 active: { type: 'boolean' },
                 priority: { type: 'integer' },
                 autoRedeploy: { type: 'boolean' },
@@ -784,6 +831,7 @@ const OPERATION_METADATA = {
     'DELETE /nodes/{id}': { scopes: ['nodes:write'], responseExample: 'NodeDeleteResponse' },
     'GET /nodes/{id}/status': { scopes: ['nodes:read'], responseExample: 'NodeStatusResponse', skipGenericExamples: true },
     'POST /nodes/{id}/reset-status': { scopes: ['nodes:write'], responseExample: 'NodeResetStatusResponse', skipGenericExamples: true },
+    'POST /nodes/{id}/check-ssh': { scopes: ['nodes:write'], rateLimit: '20 checks per minute' },
     'GET /nodes/{id}/agent-info': { scopes: ['nodes:read'] },
     'POST /nodes/{id}/sync': { scopes: ['nodes:write'], responseExample: 'NodeSyncStartedResponse' },
     'POST /nodes/{id}/setup': { scopes: ['nodes:write'], responseExample: 'NodeSetupSuccessResponse', skipGenericExamples: true },
@@ -797,6 +845,7 @@ const OPERATION_METADATA = {
     'POST /cascade/links': { scopes: ['nodes:write'], requestExample: 'CascadeLinkRequest', responseExample: 'CascadeLinkResponse' },
     'GET /cascade/links/{id}': { scopes: ['nodes:read'], responseExample: 'CascadeLinkResponse' },
     'PUT /cascade/links/{id}': { scopes: ['nodes:write'], requestExample: 'CascadeLinkRequest', responseExample: 'CascadeLinkResponse' },
+    'GET /cascade/links/{id}/bridge-config': { scopes: ['nodes:write'], rateLimit: '10 deploy requests per minute' },
     'PATCH /cascade/links/{id}/reconnect': { scopes: ['nodes:write'], responseExample: 'CascadeLinkResponse' },
     'DELETE /cascade/links/{id}': { scopes: ['nodes:write'], responseExample: 'CascadeDeleteResponse' },
     'POST /cascade/links/{id}/deploy': { scopes: ['nodes:write'], rateLimit: '10 deploy requests per minute', responseExample: 'CascadeDeployResponse', skipGenericExamples: true },
@@ -1203,6 +1252,8 @@ These endpoints are not under \`/api\` and are not part of this specification:
                     port:          { type: 'integer', example: 443 },
                     portRange:     { type: 'string', example: '20000-50000' },
                     status:        { type: 'string', enum: ['online', 'offline', 'error', 'syncing'], example: 'online' },
+                    ...NODE_REACHABILITY_PROPERTY,
+                    xrayStandby:   { type: 'boolean', readOnly: true, description: 'The main Xray is stopped because the node works as a pure reverse bridge.' },
                     active:        { type: 'boolean', example: true },
                     onlineUsers:   { type: 'integer', example: 42 },
                     maxOnlineUsers: { type: 'integer', example: 200, description: '0 = unlimited' },
@@ -1464,12 +1515,14 @@ These endpoints are not under \`/api\` and are not part of this specification:
                     ...CASCADE_IP_VERSION_PROPERTY,
                     ...CASCADE_KCP_PROPERTIES,
                     ...CASCADE_PUBLISH_PROPERTIES,
+                    ...CASCADE_MANUAL_BRIDGE_PROPERTY,
+                    manualConfigState: { type: 'string', enum: ['not_issued', 'current', 'outdated'], nullable: true, readOnly: true, description: 'Manual links, single GET only: whether the issued config still matches the link.' },
                     routeId: { type: 'integer', minimum: 1, maximum: 4095, nullable: true, readOnly: true, description: 'Reverse links: value written into the client UUID third group to select this exit (vlessRoute). Allocated by the panel, unique per portal.' },
                     active: { type: 'boolean' },
                     status: { type: 'string', enum: ['pending', 'deployed', 'online', 'offline', 'error'] },
                     lastError: { type: 'string' },
                     lastHealthCheck: { type: 'string', format: 'date-time', nullable: true },
-                    latencyMs: { type: 'integer', nullable: true },
+                    latencyMs: { type: 'integer', nullable: true, description: 'Delay between the portal and the bridge. null when it is not measured, e.g. for mKCP.' },
                     geoRouting: { type: 'object' },
                 },
             },
@@ -2448,6 +2501,7 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                                     properties: {
                                         name:        { type: 'string', example: 'Germany 1' },
                                         status:      { type: 'string', enum: ['online', 'offline', 'error', 'syncing'] },
+                                        ...NODE_REACHABILITY_PROPERTY,
                                         onlineUsers: { type: 'integer' },
                                         lastError:   { type: 'string' },
                                         lastSync:    { type: 'string', format: 'date-time', nullable: true },
@@ -2497,6 +2551,28 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                     401: { $ref: '#/components/responses/Unauthorized' },
                     403: { $ref: '#/components/responses/Forbidden' },
                     404: { $ref: '#/components/responses/NotFound' },
+                },
+            },
+        },
+
+        '/nodes/{id}/check-ssh': {
+            parameters: [{ $ref: '#/components/parameters/nodeId' }],
+            post: {
+                tags: ['Nodes'],
+                summary: 'Check SSH access',
+                description: 'Connects with the saved credentials and SSH route, the same way a deploy does. A failed connection is reported with success=false.',
+                responses: {
+                    200: { description: 'Check result', content: { 'application/json': { schema: { type: 'object', properties: {
+                        success: { type: 'boolean' },
+                        route: { type: 'string', enum: ['direct', 'ipv6', 'jump'] },
+                        durationMs: { type: 'integer' },
+                        error: { type: 'string' },
+                    } } } } },
+                    400: { description: 'The node has no server or no SSH credentials' },
+                    401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { $ref: '#/components/responses/Forbidden' },
+                    404: { $ref: '#/components/responses/NotFound' },
+                    429: { $ref: '#/components/responses/RateLimited' },
                 },
             },
         },
@@ -2756,6 +2832,7 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                                     ...CASCADE_IP_VERSION_PROPERTY,
                                     ...CASCADE_KCP_PROPERTIES,
                                     ...CASCADE_PUBLISH_PROPERTIES,
+                                    ...CASCADE_MANUAL_BRIDGE_PROPERTY,
                                     autoDeploy: { type: 'boolean', description: 'Deploy chain after creation' },
                                 },
                             },
@@ -2809,7 +2886,9 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                     acknowledgedPinnedListeners: { type: 'array', items: { type: 'string' } },
                 } } } } },
                 responses: {
-                    200: { description: 'Deleted', content: { 'application/json': { schema: { $ref: '#/components/schemas/Success' } } } },
+                    200: { description: 'Deleted', content: { 'application/json': { schema: { type: 'object', properties: {
+                        success: { type: 'boolean' }, message: { type: 'string' }, ...BRIDGE_CLEANUP_PROPERTIES,
+                    } } } } },
                     400: { description: 'Invalid link ID' },
                     409: { description: 'Confirm the current listener IDs before deletion.', content: { 'application/json': { schema: { allOf: [
                         { $ref: '#/components/schemas/CascadeDeleteImpact' }, { $ref: '#/components/schemas/Error' },
@@ -2817,6 +2896,34 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                     401: { $ref: '#/components/responses/Unauthorized' },
                     403: { $ref: '#/components/responses/Forbidden' },
                     404: { $ref: '#/components/responses/NotFound' },
+                },
+            },
+        },
+
+        '/cascade/links/{id}/bridge-config': {
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            get: {
+                tags: ['Cascade'],
+                summary: 'Get the bridge config for manual installation',
+                description: 'Returns the xray-bridge config, its systemd unit and a root shell script that installs both. The response contains tunnel keys and is not cached.',
+                responses: {
+                    200: { description: 'Bridge config', content: { 'application/json': { schema: { type: 'object', properties: {
+                        linkId: { type: 'string' },
+                        nodeName: { type: 'string' },
+                        configPath: { type: 'string', example: '/usr/local/etc/xray-bridge/config.json' },
+                        unitPath: { type: 'string', example: '/etc/systemd/system/xray-bridge.service' },
+                        config: { type: 'string' },
+                        unit: { type: 'string' },
+                        installScript: { type: 'string' },
+                        stopCommand: { type: 'string', example: 'systemctl disable --now xray-bridge' },
+                        configHash: { type: 'string' },
+                    } } } } },
+                    400: { description: 'Invalid link ID' },
+                    401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { $ref: '#/components/responses/Forbidden' },
+                    404: { $ref: '#/components/responses/NotFound' },
+                    409: { description: 'The bridge has no separate xray-bridge service' },
+                    429: { $ref: '#/components/responses/RateLimited' },
                 },
             },
         },
@@ -2843,6 +2950,7 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
             post: {
                 tags: ['Cascade'],
                 summary: 'Deploy cascade link',
+                requestBody: KEEP_OLD_XRAY_BODY,
                 responses: {
                     200: {
                         description: 'Deployed',
@@ -2853,6 +2961,7 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                                     properties: {
                                         success: { type: 'boolean', example: true },
                                         message: { type: 'string', example: 'Cascade link deployed' },
+                                        ...OLD_XRAY_PROPERTY,
                                     },
                                 },
                             },
@@ -2896,6 +3005,7 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                                     properties: {
                                         success: { type: 'boolean', example: true },
                                         message: { type: 'string', example: 'Cascade link undeployed' },
+                                        ...BRIDGE_CLEANUP_PROPERTIES,
                                     },
                                 },
                             },
@@ -2915,9 +3025,9 @@ integrations. Resolution is bound to the collection interval (~5 min), not per-s
                 tags: ['Cascade'],
                 summary: 'Deploy cascade chain',
                 description: 'Deploys the whole chain starting from `nodeId` or from the portal side of `linkId`.',
-                requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { nodeId: { type: 'string' }, linkId: { type: 'string' } } } } } },
+                requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { nodeId: { type: 'string' }, linkId: { type: 'string' }, keepOldXray: { type: 'boolean', default: false } } } } } },
                 responses: {
-                    200: { description: 'Chain deployed', content: { 'application/json': { schema: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' }, deployed: { type: 'integer' } } } } } },
+                    200: { description: 'Chain deployed', content: { 'application/json': { schema: { type: 'object', properties: { success: { type: 'boolean' }, message: { type: 'string' }, deployed: { type: 'integer' }, ...OLD_XRAY_PROPERTY } } } } },
                     400: { description: '`nodeId` or `linkId` is required' },
                     401: { $ref: '#/components/responses/Unauthorized' },
                     403: { $ref: '#/components/responses/Forbidden' },

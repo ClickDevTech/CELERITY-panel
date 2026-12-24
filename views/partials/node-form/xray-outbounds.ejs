@@ -45,7 +45,7 @@
             the selected protocol. %>
         <textarea id="xrayAclRules" name="xrayAclRules" class="acl-editor" rows="8"
                   placeholder="reject(geoip:cn)&#10;reject(geoip:private)&#10;direct(all)"><%= prefillRules %></textarea>
-        <small class="hint"><%- t('outbounds.rulesHint') %></small>
+        <small class="hint"><%- t('outbounds.rulesHint') %> <%- t('outbounds.tunnelHint') %></small>
         <div class="acl-hint-tags">
             <span class="acl-tag" onclick="xrayObInsertRule('direct(all)')">direct(all)</span>
             <span class="acl-tag" onclick="xrayObInsertRule('reject(geoip:cn)')">reject(geoip:cn)</span>
@@ -53,6 +53,8 @@
             <span class="acl-tag" onclick="xrayObInsertRule('reject(geoip:ru)')">reject(geoip:ru)</span>
             <span class="acl-tag" onclick="xrayObInsertRule('direct(geoip:ru)')">direct(geoip:ru)</span>
             <span class="acl-tag" onclick="xrayObInsertRule('reject(suffix:doubleclick.net)')">reject(suffix:doubleclick.net)</span>
+            <span class="acl-tag" onclick="xrayObInsertRule('tunnel(geosite:youtube)')">tunnel(geosite:youtube)</span>
+            <span class="acl-tag" onclick="xrayObInsertRule('tunnel(all)')">tunnel(all)</span>
         </div>
     </div>
 

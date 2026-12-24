@@ -66,6 +66,7 @@ export const api = {
     }),
 
     getLink: id => request('GET', `/api/cascade/links/${idPath(id)}`),
+    bridgeConfig: id => request('GET', `/api/cascade/links/${idPath(id)}/bridge-config`),
     createLink: body => request('POST', '/api/cascade/links', body),
     updateLink: (id, body) => request('PUT', `/api/cascade/links/${idPath(id)}`, body),
     deleteImpact: id => request('GET', `/api/cascade/links/${idPath(id)}?deleteImpact=1`),

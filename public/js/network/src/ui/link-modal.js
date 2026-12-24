@@ -9,6 +9,8 @@ import { t } from '../core/i18n.js';
 import { h, icon, toast } from './dom.js';
 import { nodeTitle } from './format.js';
 import { suggestPort } from './create-form.js';
+import model from '../core/model.js';
+import { oldXrayWarning, reportOutcome } from '../core/actions.js';
 
 const $ = id => document.getElementById(id);
 
@@ -252,6 +254,7 @@ export function createLinkModal({ store, onSaved }) {
         form.muxConcurrency.value = String(link.muxConcurrency || 8);
         form.priority.value = String(link.priority || 100);
         form.autoDeploy.checked = false;
+        if (form.manualBridge) form.manualBridge.checked = link.manualBridge === true;
 
         form.realityDest.value = link.realityDest || '';
         form.realitySni.value = Array.isArray(link.realitySni) ? link.realitySni.join(', ') : (link.realitySni || '');
@@ -306,6 +309,7 @@ export function createLinkModal({ store, onSaved }) {
             muxEnabled: !!form.muxEnabled.checked,
             muxConcurrency: intOr(form.muxConcurrency.value, 8),
             priority: intOr(form.priority.value, 100),
+            manualBridge: !!(form.manualBridge && form.manualBridge.checked),
         };
 
         if (mode !== 'forward' && form.publishInSubscription) {
@@ -350,6 +354,11 @@ export function createLinkModal({ store, onSaved }) {
         if (ipv6Error) {
             toast(ipv6Error, 'error');
             return;
+        }
+
+        if (!editingId && data.autoDeploy && model.stopsOldXray(store.index, data.bridgeNodeId, data)) {
+            const names = [nodeTitle(store.index.nodes.get(data.bridgeNodeId))];
+            if (!window.confirm(t('confirmDeploy') + oldXrayWarning(names))) return;
         }
 
         submitting = true;
@@ -429,9 +438,10 @@ export function createReconnectModal({ store, onSaved }) {
         submit.disabled = true;
         const prev = store.setLinkStatus(edgeId, 'syncing');
         try {
-            await api.reconnect(linkId, side, select.value);
+            const res = await api.reconnect(linkId, side, select.value);
             store.clearLinkStatus(edgeId, null);
             toast(t('reconnectSuccess'), 'success');
+            reportOutcome(res);
             close();
             if (onSaved) onSaved(edgeId);
         } catch (err) {

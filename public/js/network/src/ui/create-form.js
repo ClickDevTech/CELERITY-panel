@@ -9,6 +9,7 @@ import { api, isObjectId } from '../core/api.js';
 import { t } from '../core/i18n.js';
 import { h, icon, toast } from './dom.js';
 import { nodeTitle, roleName } from './format.js';
+import { oldXrayWarning } from '../core/actions.js';
 
 const DEFAULT_PORT = 10086;
 const TRANSPORTS = [['tcp', 'TCP'], ['ws', 'WebSocket'], ['grpc', 'gRPC'], ['xhttp', 'XHTTP'], ['kcp', 'mKCP (UDP)']];
@@ -194,6 +195,10 @@ export function renderCreateForm(container, { store, source, target, onCancel, o
         if (!Number.isInteger(body.tunnelPort) || body.tunnelPort < 1 || body.tunnelPort > 65535) {
             showError(t('map.create.badPort'));
             return;
+        }
+        if (model.stopsOldXray(store.index, body.bridgeNodeId, body)) {
+            const names = [nodeTitle(model.nodeOf(store.index, body.bridgeNodeId))];
+            if (!window.confirm(t('confirmDeploy') + oldXrayWarning(names))) return;
         }
         submitBtn.disabled = true;
         submitBtn.replaceChildren(icon('loader-2', 'nm-spin'), t('map.create.creating'));

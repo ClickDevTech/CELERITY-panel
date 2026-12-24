@@ -38,6 +38,9 @@ const {
 } = require('../../services/edgeFront/frontConfig');
 const vlessEncryption = require('../../utils/vlessEncryption');
 const { normalizeIpv6Input } = require('../../utils/netAddress');
+const { nodeReachability } = require('../../utils/nodeReachability');
+const { tunnelRuleError } = require('../../services/nodeConfigFields');
+const sshRoute = require('../../services/sshRoute');
 
 async function invalidateNodesCache() {
     await cache.invalidateNodes();
@@ -179,7 +182,7 @@ const manageNodeSchema = z.object({
         name: z.string().optional(),
         ip: z.string().optional().describe('IPv4/IPv6 of the host (required for hysteria/xray; ignored for virtual/cdn)'),
         ipv6: z.string().max(45).optional()
-            .describe('Optional public IPv6 used only by cascade links with ipVersion 6; empty string clears it. The panel keeps reaching the node over ip'),
+            .describe('Optional public IPv6 for cascade links with ipVersion 6, for SSH with ssh.route ipv6, and for the agent when it does not answer over ip. Empty string clears it'),
         domain: z.string().optional(),
         sni: z.string().optional(),
         port: z.number().optional(),
@@ -236,7 +239,10 @@ const manageNodeSchema = z.object({
             username: z.string().optional(),
             password: z.string().optional(),
             privateKey: z.string().optional(),
-        }).optional(),
+            route: z.enum(sshRoute.SSH_ROUTES).optional()
+                .describe('How the panel connects over SSH: direct (default), ipv6 (the node ipv6 address), jump (through jumpNode). Omit to keep the stored route'),
+            jumpNode: z.string().optional().describe('Node _id to connect through when route is jump. Its SSH server must allow TCP forwarding; one hop only'),
+        }).optional().describe('On update an object with only route/jumpNode keeps the credentials; any other field replaces them all'),
         statsPort: z.number().optional(),
         paths: z.object({
             config: z.string().optional(),
@@ -327,7 +333,7 @@ const manageNodeSchema = z.object({
             geosite: z.string().optional(),
             geoUpdateInterval: z.string().optional(),
         }).optional(),
-        aclRules: z.array(z.string()).optional().describe('Inline ACL rules (stored on node root, not inside acl)'),
+        aclRules: z.array(z.string()).optional().describe('Inline ACL rules (stored on node root, not inside acl). Xray portals also accept tunnel(<target>): force matching traffic into the cascade, blocked while no exit is alive'),
         useTlsFiles: z.boolean().optional().describe('Whether to use TLS cert/key files instead of ACME'),
         initScript: z.string().optional().describe('Bash script executed before auto-setup via SSH'),
     }).optional(),
@@ -387,6 +393,7 @@ async function queryNodes(args) {
         if (!node) return { error: `Node '${parsed.id}' not found`, code: 404 };
 
         const result = vlessEncryption.redactNode(node);
+        result.reachability = nodeReachability(node, await getCascadeService().liveBridgeIds());
 
         if (parsed.includeUsers) {
             result.users = await HyUser.find({ nodes: node._id, enabled: true, isProbe: { $ne: true } })
@@ -416,7 +423,13 @@ async function queryNodes(args) {
     if (parsed.filter?.status) filter.status = parsed.filter.status;
 
     const nodes = await HyNode.find(filter).select(NODE_SAFE_SELECT).populate('groups', 'name color').sort({ name: 1 });
-    return { nodes };
+    const liveBridges = await getCascadeService().liveBridgeIds();
+    return {
+        nodes: nodes.map(node => ({
+            ...vlessEncryption.redactNode(node),
+            reachability: nodeReachability(node, liveBridges),
+        })),
+    };
 }
 
 async function manageNode(args, emit) {
@@ -496,6 +509,13 @@ async function manageNode(args, emit) {
                 const sibling = await HyNode.findOne({ ip: data.ip, type: { $ne: nodeType } }).select('ssh').lean();
                 resolvedSsh = sibling?.ssh || cryptoService.encryptSshCredentials({});
             }
+            if (!isServerlessNode(nodeType)) {
+                const routeInput = await sshRoute.resolveRouteInput(data.ssh, { ip: data.ip, ipv6: ipv6Input.value });
+                if (routeInput.error) return { error: routeInput.error, code: 400 };
+                resolvedSsh = { ...resolvedSsh, ...routeInput.fields };
+            }
+            const tunnelError = tunnelRuleError(nodeType, data.aclRules);
+            if (tunnelError) return { error: tunnelError, code: 400 };
 
             const nodeData = {
                 name: data.name,
@@ -638,6 +658,12 @@ async function manageNode(args, emit) {
 
             const cascadeError = await checkCascadeMembership(existing, nextType);
             if (cascadeError) return { error: cascadeError, code: 409 };
+            const tunnelError = tunnelRuleError(nextType, updates.aclRules, existing.outbounds);
+            if (tunnelError) return { error: tunnelError, code: 400 };
+            if (isServerlessNode(nextType) && !isServerlessNode(existing)) {
+                const jumpError = await sshRoute.jumpUsageError(id);
+                if (jumpError) return { error: jumpError, code: 409 };
+            }
 
             let ipv6Changed = false;
             if (data.ipv6 !== undefined || isServerlessNode(nextType)) {
@@ -649,6 +675,10 @@ async function manageNode(args, emit) {
                     updates.ipv6 = ipv6Input.value;
                     ipv6Changed = true;
                 }
+            }
+            if (!isServerlessNode(nextType)) {
+                const routeError = await sshRoute.applyRouteUpdate(updates, data.ssh, existing);
+                if (routeError) return { error: routeError, code: 400 };
             }
 
             if (nextType === 'virtual') {
@@ -771,6 +801,8 @@ async function manageNode(args, emit) {
             if (dependent) {
                 return { error: `Node is used as CDN origin by '${dependent.name}'`, code: 409 };
             }
+            const jumpError = await sshRoute.jumpUsageError(id);
+            if (jumpError) return { error: jumpError, code: 409 };
             const node = await HyNode.findByIdAndDelete(id);
             if (!node) return { error: `Node '${id}' not found`, code: 404 };
             await HyUser.updateMany({ nodes: node._id }, { $pull: { nodes: node._id } });
@@ -995,7 +1027,7 @@ async function executeSsh(args, emit) {
             resolve({ success: false, error: `SSH connection error: ${err.message}` });
         });
 
-        conn.connect(sshCfg);
+        sshRoute.connect(conn, node, sshCfg);
     });
 }
 
@@ -1045,7 +1077,7 @@ async function sshSession(args, emit) {
                     reject(new Error(`SSH error: ${err.message}`));
                 });
 
-                conn.connect(sshCfg);
+                sshRoute.connect(conn, node, sshCfg);
             });
         }
 

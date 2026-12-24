@@ -53,6 +53,9 @@ const aclInlineReason = aclInlineState?.reason || '';
             <div class="form-section">
                 <h3><%= t('outbounds.rules') %></h3>
                 <p class="hint" style="margin-bottom: 12px;"><%- t('outbounds.rulesHint') %></p>
+                <% if (node.type === 'xray') { %>
+                <p class="hint" style="margin-bottom: 12px;"><%- t('outbounds.tunnelHint') %></p>
+                <% } %>
 
                 <% if (!aclInlineEditable) { %>
                 <div class="alert alert-warning" style="margin-bottom: 12px; font-size: 13px;">
@@ -85,6 +88,10 @@ const aclInlineReason = aclInlineState?.reason || '';
                         <span class="acl-tag" onclick="insertAcl('reject(suffix:googleadservices.com)')">reject(suffix:googleadservices.com)</span>
                         <span class="acl-tag" onclick="insertAcl('reject(suffix:adnxs.com)')">reject(suffix:adnxs.com)</span>
                         <span class="acl-tag" onclick="insertAcl('direct(suffix:local)')">direct(suffix:local)</span>
+                        <% if (node.type === 'xray') { %>
+                        <span class="acl-tag" onclick="insertAcl('tunnel(geosite:youtube)')">tunnel(geosite:youtube)</span>
+                        <span class="acl-tag" onclick="insertAcl('tunnel(all)')">tunnel(all)</span>
+                        <% } %>
                     </div>
                 </div>
                 <% } %>

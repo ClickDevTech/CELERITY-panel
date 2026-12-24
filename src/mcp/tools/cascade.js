@@ -9,6 +9,7 @@ const HyNode = require('../../models/hyNodeModel');
 const cascadeService = require('../../services/cascadeService');
 const logger = require('../../utils/logger');
 const { isServerlessNode } = require('../../utils/nodeTypes');
+const { nodeReachability } = require('../../utils/nodeReachability');
 const {
     CASCADE_TRANSPORTS,
     KCP_HEADERS,
@@ -51,6 +52,8 @@ const manageCascadeSchema = z.object({
     id: z.string().optional().describe('Link _id (required for all except create and portal_settings)'),
     acknowledgedPinnedListeners: z.array(z.string()).optional()
         .describe('On delete, confirm the exact listener IDs returned by the pinned-link warning. Their traffic remains blocked until reassigned.'),
+    keepOldXray: z.boolean().optional()
+        .describe('On deploy, keep the main Xray of a pure reverse bridge running. By default it is stopped once the tunnel is up, so direct client connections to that node end'),
     nodeId: z.string().optional().describe('Portal node _id (required for portal_settings)'),
     portal: z.object({
         inboundRoutes: z.array(z.object({ inboundId: z.string(), linkId: z.string() })).optional()
@@ -85,6 +88,8 @@ const manageCascadeSchema = z.object({
         ipVersion: z.union([z.literal(4), z.literal(6)]).optional()
             .describe('Tunnel address family, default 4. 6 dials the ipv6 of the listening node: the portal for reverse, the bridge for forward. Both servers need working IPv6; mKCP is IPv4-only'),
         priority: z.number().int().optional(),
+        manualBridge: z.boolean().optional()
+            .describe('The operator installs xray-bridge by hand and the panel never touches it. The config itself is available only in the panel and REST'),
         publishInSubscription: z.boolean().optional()
             .describe('Reverse only: publish this exit as a separate subscription entry when the portal uses perExit/both'),
         includeInBalancer: z.boolean().optional()
@@ -106,7 +111,9 @@ async function queryCascade(args) {
             .populate('portalNode', 'name ip ipv6 status')
             .populate('bridgeNode', 'name ip ipv6 status');
         if (!link) return { error: `Cascade link '${parsed.id}' not found`, code: 404 };
-        return { link };
+        return link.manualBridge
+            ? { link, manualConfigState: await cascadeService.manualConfigState(link) }
+            : { link };
     }
 
     const filter = {};
@@ -195,6 +202,7 @@ async function manageCascade(args, emit) {
                 tunnelTransport: trans,
                 ipVersion: data.ipVersion || 4,
                 priority: data.priority || 100,
+                manualBridge: data.manualBridge === true,
                 tcpFastOpen: true,
                 tcpKeepAlive: 100,
                 tcpNoDelay: true,
@@ -224,7 +232,7 @@ async function manageCascade(args, emit) {
 
         case 'update': {
             if (!id) throw new Error('id is required for update');
-            const allowed = ['name', 'tunnelPort', 'tunnelProtocol', 'tunnelSecurity', 'tunnelTransport', 'mode', 'ipVersion', 'priority'];
+            const allowed = ['name', 'tunnelPort', 'tunnelProtocol', 'tunnelSecurity', 'tunnelTransport', 'mode', 'ipVersion', 'priority', 'manualBridge'];
             const updates = {};
             for (const k of allowed) {
                 if (data[k] !== undefined) updates[k] = data[k];
@@ -352,11 +360,15 @@ async function manageCascade(args, emit) {
             }
 
             emit('progress', { message: `Deploying cascade link '${link.name}'...` });
-            const result = await cascadeService.deployLink(link);
+            const result = await cascadeService.deployLink(link, { retireOldXray: parsed.keepOldXray !== true });
 
             if (result.success) {
                 logger.info(`[MCP] Deployed cascade link ${link.name}`);
-                return { success: true, message: `Link '${link.name}' deployed` };
+                return {
+                    success: true,
+                    message: `Link '${link.name}' deployed`,
+                    ...(result.oldXray ? { oldXray: [result.oldXray] } : {}),
+                };
             }
             return { success: false, error: result.error };
         }
@@ -369,8 +381,8 @@ async function manageCascade(args, emit) {
             if (!link) return { error: `Cascade link '${id}' not found`, code: 404 };
 
             emit('progress', { message: `Undeploying cascade link '${link.name}'...` });
-            await cascadeService.undeployLink(link);
-            return { success: true, message: `Link '${link.name}' undeployed` };
+            const cleanup = await cascadeService.undeployLink(link);
+            return { success: true, message: `Link '${link.name}' undeployed`, ...cleanup };
         }
 
         case 'reconnect': {
@@ -394,16 +406,17 @@ async function manageCascade(args, emit) {
 }
 
 async function getTopology() {
-    const [nodes, links] = await Promise.all([
-        HyNode.find({ active: true }).select('name ip status cascadeRole cascadePortal.publishMode country type').lean(),
+    const [nodes, links, liveBridges] = await Promise.all([
+        HyNode.find({ active: true }).select('name ip status agentStatus xrayStandby cascadeRole cascadePortal.publishMode country type').lean(),
         CascadeLink.find({})
             .populate('portalNode', 'name ip ipv6 status')
             .populate('bridgeNode', 'name ip ipv6 status')
             .lean(),
+        cascadeService.liveBridgeIds(),
     ]);
 
     return {
-        nodes,
+        nodes: nodes.map(n => ({ ...n, reachability: nodeReachability(n, liveBridges) })),
         links: links.map(l => ({
             _id: l._id,
             name: l.name,
@@ -411,6 +424,8 @@ async function getTopology() {
             mode: l.mode,
             ipVersion: l.ipVersion === 6 ? 6 : 4,
             tunnelPort: l.tunnelPort,
+            latencyMs: l.latencyMs ?? null,
+            manualBridge: l.manualBridge === true,
             routeId: l.routeId ?? null,
             publishInSubscription: l.publishInSubscription !== false,
             includeInBalancer: l.includeInBalancer !== false,

@@ -22,6 +22,7 @@ const {
     generateKcpPassword,
     sanitizeIpVersionInput,
     validateLinkIpVersion,
+    sanitizeManualBridgeInput,
 } = require('../utils/cascadeTransport');
 const {
     normalizePortalSettings,
@@ -159,10 +160,32 @@ router.get('/links/:id', requireScope('nodes:read'), async (req, res) => {
         if (req.query.deleteImpact === '1') {
             return res.json({ pinnedListeners: await cascadeService.pinnedListenersForLink(link) });
         }
-        res.json(link);
+        res.json(link.manualBridge
+            ? { ...link.toJSON(), manualConfigState: await cascadeService.manualConfigState(link) }
+            : link);
     } catch (error) {
         logger.error(`[Cascade API] Get error: ${error.message}`);
         res.status(500).json({ error: error.message });
+    }
+});
+
+/**
+ * GET /cascade/links/:id/bridge-config — config, systemd unit and install script
+ * for a bridge installed by hand. Contains tunnel secrets, hence the write scope.
+ */
+router.get('/links/:id/bridge-config', requireScope('nodes:write'), deployLimiter, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        if (!isValidObjectId(req.params.id)) {
+            return res.status(400).json({ error: 'Invalid link ID' });
+        }
+        const result = await cascadeService.issueManualBridgeConfig(req.params.id);
+        if (result.code) return res.status(result.code).json({ error: result.error });
+        logger.info(`[Cascade API] Bridge config issued for link ${req.params.id}`);
+        res.json(result);
+    } catch (error) {
+        logger.error(`[Cascade API] Bridge config error: ${error.message}`);
+        res.status(500).json({ error: 'Failed to build the bridge config' });
     }
 });
 
@@ -224,6 +247,11 @@ router.post('/links', requireScope('nodes:write'), async (req, res) => {
         const ipVersionInput = sanitizeIpVersionInput(req.body);
         if (ipVersionInput.error) {
             return res.status(400).json({ error: ipVersionInput.error });
+        }
+
+        const manualInput = sanitizeManualBridgeInput(req.body);
+        if (manualInput.error) {
+            return res.status(400).json({ error: manualInput.error });
         }
 
         const [portalNode, bridgeNode] = await Promise.all([
@@ -297,6 +325,7 @@ router.post('/links', requireScope('nodes:write'), async (req, res) => {
             ...kcpInput.fields,
             ...publishInput.fields,
             ...ipVersionInput.fields,
+            ...manualInput.fields,
         };
         if (isKcpTransport(trans)) {
             linkData.kcpPassword = generateKcpPassword();
@@ -350,7 +379,9 @@ router.post('/links', requireScope('nodes:write'), async (req, res) => {
         // Auto-sync the full chain either when explicitly requested or when
         // this new link extends an already existing chain.
         if (req.body.autoDeploy || connectedLinksCount > 0) {
-            cascadeService.deployChain(portalNodeId).then(result => {
+            // Extending a chain is not a request to stop the bridge's own Xray.
+            const retireOldXray = !!req.body.autoDeploy && req.body.keepOldXray !== true;
+            cascadeService.deployChain(portalNodeId, { retireOldXray }).then(result => {
                 if (!result.success) {
                     logger.warn(`[Cascade API] Auto chain sync failed: ${result.errors.join('; ')}`);
                 }
@@ -398,6 +429,11 @@ router.put('/links/:id', requireScope('nodes:write'), async (req, res) => {
             return res.status(400).json({ error: ipVersionInput.error });
         }
         Object.assign(updates, ipVersionInput.fields);
+        const manualInput = sanitizeManualBridgeInput(req.body);
+        if (manualInput.error) {
+            return res.status(400).json({ error: manualInput.error });
+        }
+        Object.assign(updates, manualInput.fields);
 
         // Fetch current link once for all validation checks
         let currentLink = null;
@@ -660,8 +696,9 @@ router.patch('/links/:id/reconnect', requireScope('nodes:write'), async (req, re
         }
 
         // Undeploy before changing topology
+        let cleanup = {};
         if (['deployed', 'online', 'offline'].includes(link.status)) {
-            try { await cascadeService.undeployLink(link); } catch (_) {}
+            try { cleanup = await cascadeService.undeployLink(link); } catch (_) {}
         }
 
         const updates = { status: 'pending', lastError: '' };
@@ -670,6 +707,7 @@ router.patch('/links/:id/reconnect', requireScope('nodes:write'), async (req, re
         if (bridgeNodeId) updates.bridgeNode = bridgeNodeId;
         // Route ids are unique per portal; the new portal allocates its own.
         if (portalChanged) updates.routeId = null;
+        if (bridgeNodeId && bridgeNodeId !== String(link.bridgeNode)) updates.manualConfigHash = '';
 
         await CascadeLink.updateOne({ _id: req.params.id }, { $set: updates });
         if (portalChanged && link.mode !== 'forward') {
@@ -684,7 +722,7 @@ router.patch('/links/:id/reconnect', requireScope('nodes:write'), async (req, re
         // Invalidate subscription cache
         await invalidateCascadeCache();
 
-        res.json(updated);
+        res.json({ ...updated.toJSON(), ...cleanup });
     } catch (error) {
         logger.error(`[Cascade API] Reconnect error: ${error.message}`);
         res.status(500).json({ error: error.message });
@@ -730,13 +768,17 @@ router.post('/links/:id/deploy', requireScope('nodes:write'), deployLimiter, asy
 
         if (!link) return res.status(404).json({ error: 'Cascade link not found' });
 
-        const result = await cascadeService.deployLink(link);
+        const result = await cascadeService.deployLink(link, { retireOldXray: req.body?.keepOldXray !== true });
 
         // Invalidate subscription cache after deploy
         await invalidateCascadeCache();
 
         if (result.success) {
-            res.json({ success: true, message: 'Cascade link deployed' });
+            res.json({
+                success: true,
+                message: 'Cascade link deployed',
+                ...(result.oldXray ? { oldXray: [result.oldXray] } : {}),
+            });
         } else {
             res.status(500).json({ success: false, error: result.error });
         }
@@ -758,12 +800,12 @@ router.post('/links/:id/undeploy', requireScope('nodes:write'), deployLimiter, a
         const link = await CascadeLink.findById(req.params.id);
         if (!link) return res.status(404).json({ error: 'Cascade link not found' });
 
-        await cascadeService.undeployLink(link);
+        const cleanup = await cascadeService.undeployLink(link);
 
         // Invalidate subscription cache after undeploy
         await invalidateCascadeCache();
 
-        res.json({ success: true, message: 'Cascade link undeployed' });
+        res.json({ success: true, message: 'Cascade link undeployed', ...cleanup });
     } catch (error) {
         logger.error(`[Cascade API] Undeploy error: ${error.message}`);
         res.status(500).json({ error: error.message });
@@ -797,7 +839,7 @@ router.post('/chain/deploy', requireScope('nodes:write'), deployLimiter, async (
             return res.status(400).json({ error: 'nodeId or linkId is required' });
         }
 
-        const result = await cascadeService.deployChain(startNodeId);
+        const result = await cascadeService.deployChain(startNodeId, { retireOldXray: req.body.keepOldXray !== true });
 
         // Invalidate subscription cache after chain deploy
         await invalidateCascadeCache();
@@ -807,6 +849,7 @@ router.post('/chain/deploy', requireScope('nodes:write'), deployLimiter, async (
                 success: true,
                 message: `Chain deployed: ${result.deployed} nodes`,
                 deployed: result.deployed,
+                ...(result.oldXray ? { oldXray: result.oldXray } : {}),
             });
         } else {
             res.status(500).json({

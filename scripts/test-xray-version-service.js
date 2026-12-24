@@ -128,6 +128,7 @@ async function simulateVersionChange({
     const nodeSetup = require('../src/services/nodeSetup');
     const syncService = require('../src/services/syncService');
     const cascadeService = require('../src/services/cascadeService');
+    const CascadeLink = require('../src/models/cascadeLinkModel');
     const logger = require('../src/utils/logger');
     const originals = {
         findById: HyNode.findById,
@@ -138,6 +139,7 @@ async function simulateVersionChange({
         updateXrayNodeConfig: syncService.updateXrayNodeConfig,
         buildXrayConfigCandidate: syncService.buildXrayConfigCandidate,
         buildBridgeServiceConfig: cascadeService.buildBridgeServiceConfig,
+        countDocuments: CascadeLink.countDocuments,
         loggerInfo: logger.info,
         loggerError: logger.error,
     };
@@ -180,6 +182,7 @@ async function simulateVersionChange({
         nodeSetup.uploadFile = async (_conn, _content, remotePath) => { uploads.push(remotePath); };
         syncService.buildXrayConfigCandidate = async () => '{}';
         cascadeService.buildBridgeServiceConfig = async () => null;
+        CascadeLink.countDocuments = async () => 1;
         nodeSetup.execSSH = async (_conn, command) => {
             commands.push(command);
             if (command.includes('ARCH="$(uname -m)"')) {
@@ -223,6 +226,7 @@ async function simulateVersionChange({
         syncService.updateXrayNodeConfig = originals.updateXrayNodeConfig;
         syncService.buildXrayConfigCandidate = originals.buildXrayConfigCandidate;
         cascadeService.buildBridgeServiceConfig = originals.buildBridgeServiceConfig;
+        CascadeLink.countDocuments = originals.countDocuments;
         logger.info = originals.loggerInfo;
         logger.error = originals.loggerError;
     }
@@ -235,6 +239,8 @@ async function simulateVersionChange({
         syncSuccess: true,
     });
     assert.strictEqual(upgraded.task.state, 'done');
+    assert.ok(upgraded.task.logs.some(l => /restart xray-bridge/.test(typeof l === 'string' ? l : JSON.stringify(l))),
+        'a manual bridge is not restarted by the panel');
     assert.strictEqual(upgraded.task.currentVersion, '1.8.24');
     // The config the sync will push is what gets tested on the new core.
     assert.deepStrictEqual(upgraded.uploads, [

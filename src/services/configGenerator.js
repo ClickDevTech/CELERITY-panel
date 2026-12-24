@@ -17,6 +17,7 @@ const {
     cascadeProtocol,
     usesLinkVlessEncryption,
     cascadeDialAddress,
+    MIN_FLAT_OUTBOUND_XRAY_VERSION,
 } = require('../utils/cascadeTransport');
 const { normalizePortalSettings, publishesExits, isValidRouteId, portalListeners } = require('../utils/cascadePublish');
 const vlessEncryption = require('../utils/vlessEncryption');
@@ -1066,6 +1067,12 @@ function generateXrayConfig(node, users, options = {}) {
     const customOutboundNames = new Set(customOutbounds.map(o => o && o.name).filter(Boolean));
     // Xray rejects condition-less routing rules, so scope `all` to VLESS inbounds.
     const vlessInboundTags = [mainInboundTag, ...extraInbounds.map(e => e && e.inboundTag).filter(Boolean)];
+    // `tunnel` is a built-in unless a custom outbound already uses that name.
+    // Pinned listeners keep their exit, so tunnel rules never match them.
+    const pinnedIds = new Set((node.cascadePortal?.inboundRoutes || []).map(pin => pin.inboundId));
+    const pinnedTags = new Set(portalListeners(node).filter(i => pinnedIds.has(i.id)).map(i => i.inboundTag));
+    const tunnelInboundTags = vlessInboundTags.filter(tag => !pinnedTags.has(tag));
+    let tunnelRules = 0;
     const aclRules = node.aclRules || [];
     for (const rule of aclRules) {
         const match = rule.match(/^([\w\-]+)\((.+)\)$/);
@@ -1084,6 +1091,9 @@ function generateXrayConfig(node, users, options = {}) {
             outboundTag = customOutbounds[0]?.name;
         } else if (customOutboundNames.has(action)) {
             outboundTag = action;
+        } else if (action === 'tunnel') {
+            // Blocked until resolveTunnelRules points the rule at a live cascade.
+            outboundTag = 'block';
         }
 
         if (!outboundTag) {
@@ -1110,6 +1120,14 @@ function generateXrayConfig(node, users, options = {}) {
                 routingRule.inboundTag = vlessInboundTags;
                 routingRule.ruleTag = 'acl-catch-all';
             }
+
+        if (action === 'tunnel' && !customOutboundNames.has('tunnel')) {
+            const isAll = target === 'all';
+            if (tunnelInboundTags.length === 0) continue;
+            if (isAll && config.routing.rules.some(r => r.ruleTag === TUNNEL_ALL_RULE_TAG)) continue;
+            routingRule.inboundTag = tunnelInboundTags;
+            routingRule.ruleTag = isAll ? TUNNEL_ALL_RULE_TAG : `${TUNNEL_RULE_PREFIX}${++tunnelRules}`;
+        }
 
         config.routing.rules.push(routingRule);
         }
@@ -1272,6 +1290,12 @@ function applyReversePortal(config, portalLinks, clientInboundTags, portalSettin
     const defaultTags = defaultLinks
         .filter(d => d.link.includeInBalancer !== false)
         .map(d => d.portalTag);
+    const geoTags = geoLinks.filter(d => d.link.includeInBalancer !== false).map(d => d.portalTag);
+    const tunnelTags = [defaultTags, geoTags, [...defaultLinks, ...geoLinks].map(d => d.portalTag)].find(t => t.length > 0);
+    applyTunnelToReverse(config, tunnelTags, settings,
+        publishesExits(settings) ? exitLinks.map(({ link }) => link.routeId) : []);
+    if (aclOwnsDefaultRoute(config)) return;
+
     const fallbackTag = settings.fallback === 'block' ? ensureBlockOutbound(config) : 'direct';
     if (defaultTags.length > 1) {
         config.routing.balancers = config.routing.balancers || [];
@@ -1304,6 +1328,65 @@ function applyReversePortal(config, portalLinks, clientInboundTags, portalSettin
             outboundTag: fallbackTag,
         });
     }
+}
+
+// ACL rules `tunnel(...)`. The core refuses duplicate rule tags.
+const TUNNEL_RULE_PREFIX = 'acl-tunnel-';
+const TUNNEL_ALL_RULE_TAG = `${TUNNEL_RULE_PREFIX}all`;
+const isTunnelRule = rule => String(rule?.ruleTag || '').startsWith(TUNNEL_RULE_PREFIX);
+
+/** Point the blocked `tunnel(...)` rules at `target` (outboundTag or balancerTag). */
+function resolveTunnelRules(config, target, excludedRouteIds = []) {
+    const vlessRoute = complementRoutes(excludedRouteIds);
+    for (const rule of config.routing.rules.filter(r => isTunnelRule(r) && r.outboundTag === 'block')) {
+        delete rule.outboundTag;
+        Object.assign(rule, target, vlessRoute ? { vlessRoute } : {});
+    }
+}
+
+/** `vlessRoute` ranges matching every route except `ids`, or '' when none is excluded. */
+function complementRoutes(ids) {
+    const sorted = [...new Set(ids.map(Number))].sort((a, b) => a - b);
+    if (sorted.length === 0) return '';
+    const ranges = [];
+    let start = 0;
+    for (const id of [...sorted, 65536]) {
+        if (id > start) ranges.push(id - 1 === start ? String(start) : `${start}-${id - 1}`);
+        start = id + 1;
+    }
+    return ranges.join(',');
+}
+
+/**
+ * With `tunnel(...)` rules in place an `all` rule decides about the remaining
+ * traffic, so the cascade must not claim it first.
+ */
+function aclOwnsDefaultRoute(config) {
+    return config.routing.rules.some(isTunnelRule)
+        && config.routing.rules.some(r => r.ruleTag === 'acl-catch-all' || r.ruleTag === TUNNEL_ALL_RULE_TAG);
+}
+
+/**
+ * Send `tunnel(...)` rules into the reverse exits. Several exits share a
+ * balancer that blocks when none is alive: random cannot have a fallback and
+ * would keep using a dead exit.
+ */
+function applyTunnelToReverse(config, exitTags, settings, routeIds) {
+    if (!config.routing.rules.some(isTunnelRule)) return;
+    if (exitTags.length === 1) {
+        resolveTunnelRules(config, { outboundTag: exitTags[0] }, routeIds);
+        return;
+    }
+    const strategy = settings.balancerStrategy === 'random' ? 'leastPing' : settings.balancerStrategy;
+    config.routing.balancers = config.routing.balancers || [];
+    config.routing.balancers.push({
+        tag: 'cascade-tunnel',
+        selector: exitTags,
+        strategy: { type: strategy },
+        fallbackTag: ensureBlockOutbound(config),
+    });
+    applyCascadeObservatory(config, exitTags, { ...settings, balancerStrategy: strategy });
+    resolveTunnelRules(config, { balancerTag: 'cascade-tunnel' }, routeIds);
 }
 
 /** Tag of a blackhole outbound, added when the config has none. */
@@ -1695,6 +1778,7 @@ function applyForwardChain(config, forwardLinks, clientInboundTags) {
     // Routing entry point is the LAST outbound (exit/bridge node).
     // Traffic flows: client -> exit outbound -> (via proxySettings chain) -> internet
     const exitTag = outboundTags[outboundTags.length - 1];
+    resolveTunnelRules(config, { outboundTag: exitTag });
 
     // Geo-specific routing for individual links in the chain
     // (only the exit link's geo-routing makes sense for a sequential chain)
@@ -1722,7 +1806,7 @@ function applyForwardChain(config, forwardLinks, clientInboundTags) {
                 outboundTag: exitTag,
             });
         }
-    } else {
+    } else if (!aclOwnsDefaultRoute(config)) {
         // Default: route all client traffic through the forward chain
         config.routing.rules.push({
             type: 'field',
@@ -1856,6 +1940,7 @@ function ensurePrivateIpBlock(config) {
     // through a user-defined proxy like `ukr(all)` (issue #75).
     const isCatchAll = (r) => r && r.type === 'field' && (
         r.ruleTag === 'acl-catch-all'
+        || r.ruleTag === TUNNEL_ALL_RULE_TAG
         || (!r.ip && !r.domain && !r.inboundTag && !r.protocol
             && !r.port && !r.network && !r.source)
     );
@@ -1868,6 +1953,26 @@ function ensurePrivateIpBlock(config) {
     }
 
     config.routing.rules = [...head, privateRule, ...tail];
+}
+
+/**
+ * Rewrite nested outbound servers (`vnext`, `servers`) into flat `settings`.
+ * Xray 26.12.22 removed the nested form; cores before
+ * MIN_FLAT_OUTBOUND_XRAY_VERSION know only that one and keep it.
+ * @param {Object} config - Parsed Xray config object (mutated in place)
+ * @param {string} [xrayVersion] - core of the node; unknown counts as current
+ */
+function flattenOutboundServers(config, xrayVersion) {
+    const { normalizeVersion, compareVersions } = require('./xrayVersionService');
+    const version = normalizeVersion(xrayVersion || '');
+    if (version && compareVersions(version, MIN_FLAT_OUTBOUND_XRAY_VERSION) < 0) return;
+    for (const outbound of config.outbounds || []) {
+        const nested = outbound.settings?.vnext?.[0] || outbound.settings?.servers?.[0];
+        if (!nested) continue;
+        const { users, ...server } = nested;
+        const { alterId, ...user } = users?.[0] || {};
+        outbound.settings = { ...server, ...user };
+    }
 }
 
 function generateBridgeSystemdService() {
@@ -1910,6 +2015,7 @@ module.exports = {
     generateForwardHopConfig,
     applyForwardHopInbound,
     ensurePrivateIpBlock,
+    flattenOutboundServers,
     parsePemBlock,
     buildPanelInlineCertificate,
     invalidatePanelCertCache,

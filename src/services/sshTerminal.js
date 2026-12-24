@@ -5,6 +5,7 @@
 const { Client } = require('ssh2');
 const logger = require('../utils/logger');
 const cryptoService = require('./cryptoService');
+const sshRoute = require('./sshRoute');
 
 class SSHTerminalManager {
     constructor() {
@@ -80,7 +81,7 @@ class SSHTerminalManager {
                 this.closeSession(sessionId);
             });
             
-            conn.connect(config);
+            sshRoute.connect(conn, node, config);
         });
     }
 

@@ -251,6 +251,21 @@
     "logsDisconnected": "已断开"
   },
   "nodes": {
+    "viaCascade": "经由级联",
+    "viaCascadeHint": "面板无法直接访问该节点，但其级联链路在线并正在传输流量",
+    "xrayStandby": "Xray 已停止",
+    "xrayStandbyHint": "该节点作为级联 Bridge 工作，因此主 Xray 已停止。删除链路后会重新启动",
+    "sshRoute": "SSH 连接方式",
+    "sshRouteDirect": "通过主地址直接连接",
+    "sshRouteIpv6": "通过 IPv6 地址",
+    "sshRouteJump": "通过其他节点",
+    "sshRouteHint": "如果面板无法直接访问该服务器，请选择其他方式。",
+    "sshJumpNode": "跳板节点",
+    "sshCheck": "检查 SSH",
+    "sshCheckHint": "检查使用已保存的设置，请先保存更改。",
+    "sshChecking": "正在连接...",
+    "sshCheckOk": "SSH 正常（{ms} 毫秒）",
+    "sshCheckFailed": "SSH 不可用",
     "title": "节点",
     "addNode": "添加节点",
     "editNode": "编辑节点",
@@ -1872,6 +1887,7 @@
     "tb": "TB"
   },
   "outbounds": {
+    "tunnelHint": "<code>tunnel(…)</code> 使匹配的流量只通过级联。没有可用隧道时，这些流量会被阻止。如需其余流量直连，请在末尾添加 <code>direct(all)</code>。",
     "title": "流量过滤",
     "pageDesc": "规则决定要阻止、允许或通过代理重定向的内容。",
     "presets": "预设",
@@ -2140,6 +2156,28 @@
     "internetExitDesc": "互联网出口点",
     "internetExit": "互联网出口",
     "map": {
+      "reach": {
+        "cascade": "经由级联工作",
+        "cascadeDesc": "面板无法直接访问该节点，但其级联链路在线并正在传输流量。"
+      },
+      "oldXray": {
+        "warning": "隧道建立后，以下节点上的旧 Xray 将被停止：{names}。直接连接到这些节点的客户端会断开。",
+        "stopped": "{name} 上的旧 Xray 已停止",
+        "kept": "{name} 上的旧 Xray 继续运行：{reason}",
+        "standby": "已停止",
+        "standbyDesc": "该节点作为级联 Bridge 工作。删除链路后 Xray 会重新启动。"
+      },
+      "manual": {
+        "toggle": "在 Bridge 上手动安装",
+        "toggleHint": "适用于面板无法通过 SSH 访问的服务器。您在该服务器上自行运行现成脚本，面板只配置 Portal。",
+        "title": "手动安装",
+        "outdated": "Bridge 上的配置已过期",
+        "desc": "复制脚本并在 {name} 上以 root 身份运行。脚本包含隧道密钥，请勿外传。",
+        "copy": "复制配置",
+        "copied": "脚本已复制，请在 {name} 上以 root 身份运行",
+        "copyFailed": "浏览器不允许复制",
+        "cleanup": "请在 Bridge 上运行以下命令以停止隧道服务："
+      },
       "viewChains": "链路",
       "viewGraph": "拓扑图",
       "viewGeo": "地图",

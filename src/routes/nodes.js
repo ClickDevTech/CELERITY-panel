@@ -18,8 +18,12 @@ const { isServerlessNode, checkCascadeMembership } = require('../utils/nodeTypes
 const { normalizeVirtualObservatory } = require('../utils/virtualObservatory');
 const nodeSetupLock = require('../utils/nodeSetupLock');
 const { normalizeIpv6Input } = require('../utils/netAddress');
+const { nodeReachability } = require('../utils/nodeReachability');
+const { tunnelRuleError } = require('../services/nodeConfigFields');
+const sshRoute = require('../services/sshRoute');
+const rateLimit = require('express-rate-limit');
 
-// Loaded on first use: only IPv6 edits need it, and it starts the SSH pool.
+// Loaded on first use: it starts the SSH pool.
 function getCascadeService() {
     return require('../services/cascadeService');
 }
@@ -96,6 +100,9 @@ async function startNodeRuntime(node) {
             ? { success: true, attempted: true, service: 'xray', via: 'agent-sync' }
             : { success: false, attempted: true, service: 'xray', via: 'agent-sync', error: 'Node startup could not be confirmed' };
     }
+
+    // Stopped on purpose while the node is a cascade bridge.
+    if (node.xrayStandby) return { success: true, attempted: false, reason: 'main Xray is stopped on a cascade bridge' };
 
     if (!hasSshCredentials(node)) {
         return { success: false, attempted: false, reason: 'SSH credentials not configured' };
@@ -188,7 +195,7 @@ async function setNodeActive(req, res, active) {
 
         const enabledNode = await HyNode.findByIdAndUpdate(
             req.params.id,
-            { $set: { active: true, status: isServerlessNode(node) ? node.status : 'online', lastError: '' } },
+            { $set: { active: true, status: isServerlessNode(node) || node.xrayStandby ? node.status : 'online', lastError: '' } },
             { new: true }
         );
         syncService.maybePushCdnOrigins(node, enabledNode);
@@ -220,7 +227,8 @@ router.get('/', requireScope('nodes:read'), async (req, res) => {
             .populate('groups', 'name color')
             .sort({ name: 1 });
         
-        res.json(nodes.map(redactNode));
+        const liveBridges = await getCascadeService().liveBridgeIds();
+        res.json(nodes.map(node => ({ ...redactNode(node), reachability: nodeReachability(node, liveBridges) })));
     } catch (error) {
         logger.error(`[Nodes API] List error: ${error.message}`);
         res.status(500).json({ error: error.message });
@@ -267,6 +275,7 @@ router.get('/:id', requireScope('nodes:read'), async (req, res) => {
         
         res.json({
             ...redactNode(node),
+            reachability: nodeReachability(node, await getCascadeService().liveBridgeIds()),
             userCount,
         });
     } catch (error) {
@@ -384,6 +393,13 @@ router.post('/', requireScope('nodes:write'), async (req, res) => {
             const sibling = await HyNode.findOne({ ip, type: { $ne: nodeType } }).select('ssh').lean();
             resolvedSsh = sibling?.ssh || cryptoService.encryptSshCredentials({});
         }
+        if (!isServerlessNode(nodeType)) {
+            const routeInput = await sshRoute.resolveRouteInput(ssh, { ip, ipv6: ipv6Input.value });
+            if (routeInput.error) return res.status(400).json({ error: routeInput.error });
+            resolvedSsh = { ...resolvedSsh, ...routeInput.fields };
+        }
+        const tunnelError = tunnelRuleError(nodeType, aclRules);
+        if (tunnelError) return res.status(400).json({ error: tunnelError });
 
         const nodeData = {
             name,
@@ -542,6 +558,12 @@ router.put('/:id', requireScope('nodes:write'), async (req, res) => {
 
         const cascadeError = await checkCascadeMembership(existing, nextType);
         if (cascadeError) return res.status(409).json({ error: cascadeError });
+        const tunnelError = tunnelRuleError(nextType, updates.aclRules, existing.outbounds);
+        if (tunnelError) return res.status(400).json({ error: tunnelError });
+        if (isServerlessNode(nextType) && !isServerlessNode(existing)) {
+            const jumpError = await sshRoute.jumpUsageError(req.params.id);
+            if (jumpError) return res.status(409).json({ error: jumpError });
+        }
 
         let ipv6Changed = false;
         if (req.body.ipv6 !== undefined || isServerlessNode(nextType)) {
@@ -553,6 +575,10 @@ router.put('/:id', requireScope('nodes:write'), async (req, res) => {
                 updates.ipv6 = ipv6Input.value;
                 ipv6Changed = true;
             }
+        }
+        if (!isServerlessNode(nextType)) {
+            const routeError = await sshRoute.applyRouteUpdate(updates, req.body.ssh, existing);
+            if (routeError) return res.status(400).json({ error: routeError });
         }
 
         if (nextType === 'virtual') {
@@ -664,7 +690,8 @@ router.put('/:id', requireScope('nodes:write'), async (req, res) => {
         // to another one: the credentials belong to the old host, and nodes
         // already sitting on the new IP have their own.
         const ipUnchanged = String(existing.ip || '') === String(node.ip || '');
-        if (updates.ssh && existing.ip && ipUnchanged) {
+        const sshChanged = updates.ssh || updates['ssh.route'] !== undefined;
+        if (sshChanged && existing.ip && ipUnchanged) {
             await HyNode.updateMany(
                 { ip: existing.ip, _id: { $ne: node._id } },
                 { $set: { ssh: node.ssh } }
@@ -704,6 +731,8 @@ router.delete('/:id', requireScope('nodes:write'), async (req, res) => {
                 error: `Node is used as the origin by CDN node "${dependentCdn.name}"`,
             });
         }
+        const jumpError = await sshRoute.jumpUsageError(req.params.id);
+        if (jumpError) return res.status(409).json({ error: jumpError });
         const node = await HyNode.findByIdAndDelete(req.params.id);
         
         if (!node) {
@@ -734,7 +763,7 @@ router.delete('/:id', requireScope('nodes:write'), async (req, res) => {
  */
 router.get('/:id/status', requireScope('nodes:read'), async (req, res) => {
     try {
-        const node = await HyNode.findById(req.params.id).select('name status lastError onlineUsers lastSync traffic');
+        const node = await HyNode.findById(req.params.id).select('name type status agentStatus lastError onlineUsers lastSync traffic');
         
         if (!node) {
             return res.status(404).json({ error: 'Node not found' });
@@ -743,6 +772,7 @@ router.get('/:id/status', requireScope('nodes:read'), async (req, res) => {
         res.json({
             name: node.name,
             status: node.status,
+            reachability: nodeReachability(node, await getCascadeService().liveBridgeIds()),
             lastError: node.lastError,
             onlineUsers: node.onlineUsers,
             lastSync: node.lastSync,
@@ -785,6 +815,46 @@ router.post('/:id/reset-status', requireScope('nodes:write'), async (req, res) =
     } catch (error) {
         logger.error(`[Nodes API] Status reset error: ${error.message}`);
         res.status(500).json({ error: error.message });
+    }
+});
+
+const sshCheckLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false });
+const SSH_CHECK_TIMEOUT_MS = 45000;
+
+/**
+ * POST /nodes/:id/check-ssh - Connect the way a deploy does, by the saved
+ * credentials and SSH route
+ */
+router.post('/:id/check-ssh', requireScope('nodes:write'), sshCheckLimiter, async (req, res) => {
+    let timer;
+    try {
+        const node = await HyNode.findById(req.params.id);
+        if (!node) return res.status(404).json({ error: 'Node not found' });
+        if (isServerlessNode(node)) return res.status(400).json({ error: 'This node type has no remote server' });
+        if (!hasSshCredentials(node)) return res.status(400).json({ error: 'SSH credentials not configured' });
+
+        const startedAt = Date.now();
+        const attempt = (async () => {
+            const conn = await nodeSetup.connectSSH(node);
+            try {
+                return await nodeSetup.execSSH(conn, 'id -u');
+            } finally {
+                conn.end();
+            }
+        })();
+        const result = await Promise.race([
+            attempt,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('SSH check timed out')), SSH_CHECK_TIMEOUT_MS);
+            }),
+        ]);
+        if (!result.success) return res.json({ success: false, route: sshRoute.routeOf(node), error: result.error });
+        res.json({ success: true, route: sshRoute.routeOf(node), durationMs: Date.now() - startedAt });
+    } catch (error) {
+        logger.warn(`[Nodes API] SSH check failed: ${error.message}`);
+        res.json({ success: false, error: error.message });
+    } finally {
+        clearTimeout(timer);
     }
 });
 

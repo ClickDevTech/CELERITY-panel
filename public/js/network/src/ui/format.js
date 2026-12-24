@@ -126,7 +126,7 @@ export function nodeTip(node) {
     return [
         h('div.t', null, nodeTitle(node)),
         h('div.m', null,
-            `${roleName(role)} · ${statusName(node.status)}${node.onlineUsers ? ` · ${t('map.onlineN', { n: node.onlineUsers })}` : ''}`,
+            `${roleName(role)} · ${node.reachability === 'cascade' ? t('map.reach.cascade') : statusName(node.status)}${node.onlineUsers ? ` · ${t('map.onlineN', { n: node.onlineUsers })}` : ''}`,
             node.ip ? [h('br'), h('span.mono', null, node.ip)] : null),
     ];
 }

@@ -49,7 +49,7 @@ const HY_SCALAR_RE = /^[0-9A-Za-z. ]{0,32}$/;
 const ACL_RULE_RE = /^([A-Za-z0-9_-]{1,64})\(([A-Za-z0-9 .:/,*_@[\]-]{1,256})\)$/;
 const ACL_BUILTIN_ACTIONS = {
     hysteria: ['direct', 'reject', 'default'],
-    xray: ['direct', 'reject'],
+    xray: ['direct', 'reject', 'tunnel'],
 };
 
 function badRequest(message) {
@@ -333,12 +333,29 @@ function aclTargets(node) {
     return names;
 }
 
+/**
+ * `tunnel(...)` sends traffic into an Xray cascade; Hysteria has none.
+ * @param {string} nodeType
+ * @param {string[]} rules
+ * @param {Array<{name?: string}>} [outbounds] - a proxy named `tunnel` is a normal target
+ * @returns {string|null}
+ */
+function tunnelRuleError(nodeType, rules, outbounds = []) {
+    if (nodeType === 'xray' || !Array.isArray(rules)) return null;
+    if ((outbounds || []).some(ob => ob?.name === 'tunnel')) return null;
+    return rules.some(rule => /^\s*tunnel\(/.test(String(rule)))
+        ? 'tunnel(...) rules work only on Xray nodes: Hysteria nodes have no cascade'
+        : null;
+}
+
 function aclNodeReason(node, patch) {
     if (node.type === 'hysteria') {
         if (node.acl?.enabled === false) return 'ACL is disabled on this node';
         if ((node.acl?.type || 'inline') === 'file') return 'ACL is loaded from a file on this node';
     }
     if (patch.op === 'remove') return null;
+    const tunnelError = tunnelRuleError(node.type, patch.value, node.outbounds);
+    if (tunnelError) return tunnelError;
     const targets = aclTargets(node);
     for (const rule of patch.value) {
         const action = rule.match(ACL_RULE_RE)[1];
@@ -444,4 +461,5 @@ module.exports = {
     publicPatch,
     planNodePatch,
     applyChanges,
+    tunnelRuleError,
 };

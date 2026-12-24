@@ -147,4 +147,28 @@ assert.ok(model.chains(model.buildIndex(wide)).length <= model.MAX_CHAINS);
 assert.strictEqual(model.buildIndex(null).nodes.size, 0);
 assert.strictEqual(model.buildIndex({ nodes: [null, { data: { id: 5 } }], edges: [{}] }).nodes.size, 0);
 
+// ---- warning before a deploy that stops the old Xray ------------------------
+{
+    const F = id(9);
+    const idx = model.buildIndex({
+        nodes: [
+            node(P), node(R), node(B1), node(S), node(F), node(X, { xrayStandby: true }),
+            node(Y, { type: 'hysteria' }), node(CDN, { type: 'cdn' }),
+            node(B2, { status: 'offline', reachability: 'cascade' }),
+        ],
+        edges: [link(1, P, R), link(2, R, B1), link(3, P, F, { mode: 'forward' })],
+    });
+    const stops = (n, l = {}) => model.stopsOldXray(idx, n, { mode: 'reverse', ...l });
+    assert.strictEqual(stops(B1), true);
+    assert.strictEqual(stops(S), true, 'a node outside of cascades');
+    assert.strictEqual(stops(B1, { manualBridge: true }), false);
+    assert.strictEqual(stops(B1, { mode: 'forward' }), false);
+    assert.strictEqual(stops(R), false, 'a relay keeps its Xray');
+    assert.strictEqual(stops(F), false, 'a Forward hop keeps its Xray');
+    assert.strictEqual(stops(X), false, 'already stopped');
+    assert.strictEqual(stops(Y), false, 'not an Xray node');
+    assert.ok(!JSON.stringify(model.problems(idx)).includes(B2), 'a node working through the cascade is not a problem');
+    assert.strictEqual(idx.nodes.get(B2).status, 'online');
+}
+
 console.log('network model tests passed');

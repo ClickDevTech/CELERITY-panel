@@ -6,6 +6,7 @@ const { z } = require('zod');
 const HyUser = require('../../models/hyUserModel');
 const HyNode = require('../../models/hyNodeModel');
 const StatsSnapshot = require('../../models/statsSnapshotModel');
+const { nodeReachability } = require('../../utils/nodeReachability');
 
 // ─── Schema ──────────────────────────────────────────────────────────────────
 
@@ -70,11 +71,14 @@ async function queryStats(args) {
         }
 
         case 'nodes': {
-            const nodes = await HyNode.find({ active: true })
-                .select('name ip status onlineUsers traffic lastSync lastError type cascadeRole country')
-                .populate('groups', 'name color')
-                .lean();
-            return { nodes };
+            const [nodes, liveBridges] = await Promise.all([
+                HyNode.find({ active: true })
+                    .select('name ip status agentStatus onlineUsers traffic lastSync lastError type cascadeRole country')
+                    .populate('groups', 'name color')
+                    .lean(),
+                require('../../services/cascadeService').liveBridgeIds(),
+            ]);
+            return { nodes: nodes.map(n => ({ ...n, reachability: nodeReachability(n, liveBridges) })) };
         }
 
         default:

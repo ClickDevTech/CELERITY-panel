@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const { Client } = require('ssh2');
 const logger = require('../utils/logger');
 const cryptoService = require('./cryptoService');
+const sshRoute = require('./sshRoute');
 
 /**
  * Connection target of a node, used to tell whether a pooled connection still
@@ -33,6 +34,9 @@ function connectionEndpoint(node) {
             .update('\0')
             .update(String(ssh.password || ''))
             .digest('hex');
+        const route = sshRoute.routeOf(node);
+        endpoint.route = route === 'jump' ? `jump:${ssh.jumpNode}` : route;
+        if (route === 'ipv6' && node.ipv6 !== undefined) endpoint.ipv6 = String(node.ipv6 || '');
     }
     return endpoint;
 }
@@ -175,10 +179,11 @@ class SSHPool {
         const client = new Client();
         
         // Connection timeout (covers cases where ssh2 emits no error event)
+        const connectTimeout = sshRoute.connectTimeout(node, this.config.connectTimeout);
         const timeout = setTimeout(() => {
             try { client.end(); } catch (e) {}
-            rejectOuter(new Error(`Connection timeout (${this.config.connectTimeout}ms)`));
-        }, this.config.connectTimeout);
+            rejectOuter(new Error(`Connection timeout (${connectTimeout}ms)`));
+        }, connectTimeout);
         
         const sshConfig = {
             host: node.ip,
@@ -283,7 +288,7 @@ class SSHPool {
         // (bad host, unparseable key). Without this guard the outerPromise
         // would stay pending and the placeholder would leak until cleanup.
         try {
-            client.connect(sshConfig);
+            sshRoute.connect(client, node, sshConfig);
         } catch (err) {
             clearTimeout(timeout);
             const cur = this.connections.get(nodeId);

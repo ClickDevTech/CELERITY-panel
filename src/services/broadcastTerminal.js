@@ -6,6 +6,7 @@
 const { Client } = require('ssh2');
 const logger = require('../utils/logger');
 const cryptoService = require('./cryptoService');
+const sshRoute = require('./sshRoute');
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const MAX_COMMAND_LENGTH = 4096;
@@ -118,7 +119,7 @@ class BroadcastSession {
                 finish(false);
             });
 
-            conn.connect(config);
+            sshRoute.connect(conn, node, config);
         });
     }
 

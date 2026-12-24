@@ -97,6 +97,18 @@ assert.deepStrictEqual(linkXrayRequirement(link({ mode: 'reverse', tunnelTranspo
     const vmessHead = { outbounds: [], routing: { rules: [] } };
     gen.applyForwardChain(vmessHead, [link({ tunnelProtocol: 'vmess' })], ['vless-in']);
     assert.deepStrictEqual(vmessHead.outbounds[0].settings.vnext[0].users[0], { id: UUID, alterId: 0, security: 'auto' });
+
+    // Xray 26.12.22 removed nested servers; older cores may know nothing else.
+    const flat = (cfg, version) => { gen.flattenOutboundServers(cfg, version); return cfg.outbounds.map(o => o.settings); };
+    const address = { address: exit.ip, port: 10086 };
+    assert.deepStrictEqual(flat(structuredClone(vmessHead), '26.12.22'), [{ ...address, id: UUID, security: 'auto' }]);
+    assert.deepStrictEqual(flat(structuredClone(head), ''), [{ ...address, id: UUID, encryption }], 'unknown version');
+    assert.deepStrictEqual(flat(structuredClone(head), '25.9.11'), [head.outbounds[0].settings]);
+    const proxies = JSON.parse(gen.generateXrayConfig({ port: 443, xray: { security: 'none' }, outbounds: [
+        { name: 's', type: 'socks5', addr: '1.2.3.4:1080', username: 'u', password: 'p' }, { name: 'h', type: 'http', addr: '1.2.3.4:3128' },
+    ] }, []));
+    assert.deepStrictEqual(flat(proxies, '26.6.1').slice(-2),
+        [{ address: '1.2.3.4', port: 1080, user: 'u', pass: 'p' }, { address: '1.2.3.4', port: 3128 }]);
 }
 
 // ---- VLESS Reverse Proxy ----------------------------------------------------
@@ -500,13 +512,32 @@ async function runPortalPublicationTests() {
     }
 }
 
+// ---- outbound format follows the core of the node ---------------------------
+async function runOutboundFormatTests() {
+    const { fitOutboundFormat } = require('../src/services/xrayVersionService');
+    const nested = () => ({ outbounds: [{ settings: { servers: [{ address: '1.2.3.4', port: 1080 }] } }] });
+    const isFlat = async (node, version) => {
+        const cfg = nested();
+        await fitOutboundFormat(cfg, node, version);
+        return !cfg.outbounds[0].settings.servers;
+    };
+    assert.strictEqual(await isFlat({ xrayVersion: '25.9.11' }), false);
+    assert.strictEqual(await isFlat({ xrayVersion: '26.12.22' }), true);
+    assert.strictEqual(await isFlat({ xrayVersion: '25.9.11' }, '26.12.22'), true, 'an update tests the target format');
+    assert.strictEqual(await isFlat({}), true, 'unknown and unreachable');
+}
+
 async function runPinnedDeletionTests() {
     const saved = {
         impact: cascadeService.pinnedListenersForLink,
         undeploy: cascadeService.undeployLink,
         remove: CascadeLink.findByIdAndDelete,
         invalidate: cascadeService.invalidatePublication,
+        roles: cascadeService._updateNodeRoles,
+        restore: cascadeService._restoreMainXray,
     };
+    cascadeService._updateNodeRoles = async () => {};
+    cascadeService._restoreMainXray = async () => ({});
     const calls = [];
     const link = { _id: 'target', status: 'online' };
     try {
@@ -538,6 +569,8 @@ async function runPinnedDeletionTests() {
         cascadeService.undeployLink = saved.undeploy;
         CascadeLink.findByIdAndDelete = saved.remove;
         cascadeService.invalidatePublication = saved.invalidate;
+        cascadeService._updateNodeRoles = saved.roles;
+        cascadeService._restoreMainXray = saved.restore;
     }
 }
 
@@ -545,6 +578,7 @@ runFilterTests()
     .then(runOutdatedLinkTests)
     .then(runPortalPublicationTests)
     .then(runPinnedDeletionTests)
+    .then(runOutboundFormatTests)
     .then(() => {
         console.log('cascade xray compat tests passed');
         process.exit(0);

@@ -624,6 +624,9 @@ const hyNodeSchema = new mongoose.Schema({
         username: { type: String, default: 'root' },
         privateKey: { type: String, default: '' },
         password: { type: String, default: '' },
+        // How the panel connects: see services/sshRoute.js.
+        route: { type: String, enum: ['direct', 'ipv6', 'jump'], default: 'direct' },
+        jumpNode: { type: mongoose.Schema.Types.ObjectId, ref: 'HyNode', default: null },
     },
     
     paths: {
@@ -680,6 +683,9 @@ const hyNodeSchema = new mongoose.Schema({
         enum: ['standalone', 'portal', 'relay', 'bridge'],
         default: 'standalone',
     },
+    // The main xray service was stopped because this node only serves reverse
+    // links through xray-bridge. Kept outside `xray` so form saves preserve it.
+    xrayStandby: { type: Boolean, default: false },
     // Only meaningful while this xray node is the portal of reverse links.
     cascadePortal: { type: cascadePortalSchema, default: () => ({}) },
     mapPosition: {
