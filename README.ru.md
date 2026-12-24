@@ -1085,10 +1085,50 @@ volumes:
 | `REDIS_URL`          | ❌           | URL Redis для кэша (default: память)          |
 | `USE_CADDY`          | ❌           | Отдавать HTTP на `PORT` за reverse-proxy вместо Greenlock HTTPS. Используется в `docker-compose.yml`/`docker-compose.dokploy.yml`. Не задано = standalone HTTPS через Greenlock (нужен реальный домен и публичные порты 80/443) |
 | `PORT`               | ❌           | HTTP-порт backend при `USE_CADDY=true` (default: `3000`) |
-| `PANEL_IP_WHITELIST` | ❌           | IP whitelist для панели                       |
+| `TRUST_PROXY`        | ❌           | Каким прокси верить, когда они сообщают IP клиента: `false`, число прокси или список IP/подсетей через запятую. По умолчанию: один прокси при `USE_CADDY=true`, иначе никому. См. [Прокси и IP клиента](#прокси-и-ip-клиента) |
+| `PANEL_IP_WHITELIST` | ❌           | IP и подсети (IPv4/IPv6, через запятую), с которых можно открыть панель, войти через API и работать по сессии админа в `/api` и WebSocket. На API-ключи, подписки и ноды не влияет |
 | `SYNC_INTERVAL`      | ❌           | Интервал синхронизации в минутах (default: 2) |
 | `API_DOCS_ENABLED`   | ❌           | Интерактивная документация на `/api/docs`     |
 | `LOG_LEVEL`          | ❌           | Уровень логирования (default: info)           |
+
+### Прокси и IP клиента
+
+Белым спискам и лимитам входа нужен настоящий адрес клиента. Прокси передаёт его в заголовке `X-Forwarded-For`, но такой заголовок может прислать и сам клиент. Поэтому панель верит только прокси из `TRUST_PROXY`.
+
+| Установка | `TRUST_PROXY` |
+| --------- | ------------- |
+| `docker-compose.hub.yml`, порты 80/443 открыты в интернет | не задавать |
+| `docker-compose.yml` (Caddy), Dokploy (Traefik) | не задавать |
+| Свой nginx перед панелью, `USE_CADDY=true` | не задавать |
+| Cloudflare или другой прокси перед портом 443 самой панели | его IP/подсети, например [подсети Cloudflare](https://www.cloudflare.com/ips/) |
+| Cloudflare, затем свой прокси | подсети Cloudflare **и** адрес своего прокси, каким его видит панель (в Docker это часто шлюз `172.x`) |
+
+- Если прокси нет в списке, в логе появится `Ignored X-Forwarded-For from <адрес>`. Добавляйте адрес, только если это ваш прокси. При `USE_CADDY=true` без него не работает и вход: панель не знает, что сайт открыт по HTTPS.
+- Число больше `1` подходит, только если сервер нельзя открыть в обход внешнего прокси. Иначе клиент снова сможет подделать адрес.
+- При `USE_CADDY=true` не открывайте порт `3000` в интернет, привяжите его к `127.0.0.1`.
+- Cloudflare перед встроенным Caddy или Traefik: доверие к Cloudflare настраивается в самом Caddy/Traefik, `TRUST_PROXY` здесь не поможет. Обновление из панели сбрасывает правки в `Caddyfile`.
+- Прокси на уровне TCP (HAProxy в режиме TCP, nginx `stream`) заголовок не передают, поэтому панель видит адрес прокси.
+- Если в сети Docker нет IPv6, такие клиенты могут выглядеть как внутренний адрес `172.x`. Не добавляйте подсеть Docker в `PANEL_IP_WHITELIST` и `TRUST_PROXY`, если порты панели открыты в интернет.
+
+nginx должен сам выставлять эти заголовки:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # WebSocket
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+Чтобы применить изменения в `.env`, пересоздайте контейнер: `docker compose -f docker-compose.hub.yml up -d` (Docker Hub), `docker compose up -d` (исходники) или повторный деплой в Dokploy.
+
+**Заблокирован ввод 2FA?** После 10 кодов за час вход с 2FA для этого аккаунта закрыт до конца часа. Перезапуск контейнера панели снимает блокировку. Если она возвращается, кто-то знает пароль: задайте `PANEL_IP_WHITELIST`, войдите и смените его.
 
 
 ---

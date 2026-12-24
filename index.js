@@ -42,11 +42,16 @@ const mcpRoutes = require('./src/routes/mcp');
 const marzbanCompat = require('./src/routes/marzbanCompat');
 const { subscriptionLimiter, authLimiter, applyRateLimits } = require('./src/utils/rateLimiters');
 const { buildSessionCookieOptions } = require('./src/utils/sessionCookie');
+const { applyTrustProxy } = require('./src/utils/trustProxy');
+const { loginRateLimitKey } = require('./src/utils/clientIp');
+const { isPanelIpAllowed, requirePanelIp } = require('./src/utils/ipWhitelist');
+const { takeTotpAttempt, resetTotpAttempts } = require('./src/utils/totpLoginGuard');
 
 const helmet = require('helmet');
 const app = express();
 
-app.set('trust proxy', 1);
+// First in the chain: everything below may read req.ip.
+applyTrustProxy(app, config.TRUST_PROXY, logger);
 
 // ==================== MIDDLEWARE ====================
 
@@ -203,16 +208,18 @@ function isApiLogin2faPendingValid(req) {
 const apiLoginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 10,
+    keyGenerator: loginRateLimitKey,
     message: { error: 'Too many attempts. Try again in 15 minutes.' },
 });
 
 const apiTotpVerifyLimiter = rateLimit({
     windowMs: 10 * 60 * 1000,
     max: 8,
+    keyGenerator: loginRateLimitKey,
     message: { error: 'Too many verification attempts. Try again later.' },
 });
 
-app.post('/api/login', apiLoginLimiter, async (req, res) => {
+app.post('/api/login', requirePanelIp, apiLoginLimiter, async (req, res) => {
     try {
         const { username, password } = req.body;
 
@@ -259,7 +266,7 @@ app.post('/api/login', apiLoginLimiter, async (req, res) => {
     }
 });
 
-app.post('/api/login/totp', apiTotpVerifyLimiter, async (req, res) => {
+app.post('/api/login/totp', requirePanelIp, apiTotpVerifyLimiter, async (req, res) => {
     try {
         if (!isApiLogin2faPendingValid(req)) {
             clearApiLogin2faPending(req);
@@ -272,6 +279,12 @@ app.post('/api/login/totp', apiTotpVerifyLimiter, async (req, res) => {
         }
 
         const pending = req.session.apiLogin2faPending;
+        if (!takeTotpAttempt(pending.username)) {
+            logger.warn(`[API] 2FA attempts exhausted for ${pending.username} (IP: ${req.ip})`);
+            clearApiLogin2faPending(req);
+            return res.status(429).json({ error: 'Too many verification attempts. Try again later.' });
+        }
+
         const secret = totpService.decryptSecret(pending.secretEncrypted);
         const isValid = await totpService.verifyToken({ secret, token });
         if (!isValid) {
@@ -279,6 +292,7 @@ app.post('/api/login/totp', apiTotpVerifyLimiter, async (req, res) => {
             return res.status(401).json({ error: 'Invalid username or password' });
         }
 
+        resetTotpAttempts(pending.username);
         clearApiLogin2faPending(req);
         req.session.authenticated = true;
         req.session.adminUsername = pending.username;
@@ -754,6 +768,14 @@ function setupWebSocketServer(server) {
     server.on('upgrade', (request, socket, head) => {
         const pathname = request.url;
 
+        // Upgrades bypass Express; this gives them the same req.ip as routes.
+        Object.setPrototypeOf(request, app.request);
+        if (!isPanelIpAllowed(request)) {
+            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+
         const fakeRes = {
             writeHead: () => {},
             end: () => {},
@@ -764,7 +786,7 @@ function setupWebSocketServer(server) {
 
         sessionMiddleware(request, fakeRes, () => {
             if (!request.session?.authenticated) {
-                logger.warn(`[WS] Unauthorized upgrade attempt: ${request.socket.remoteAddress}`);
+                logger.warn(`[WS] Unauthorized upgrade attempt: ${request.ip}`);
                 socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
                 socket.destroy();
                 return;

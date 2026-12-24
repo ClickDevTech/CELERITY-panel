@@ -10,6 +10,8 @@
 
 const logger = require('../utils/logger');
 const cache = require('../services/cacheService');
+const { getRequestIp, normalizeIp } = require('../utils/clientIp');
+const { requirePanelIp } = require('../utils/ipWhitelist');
 
 /**
  * Extract API key string from request headers.
@@ -30,18 +32,13 @@ function extractApiKey(req) {
 
 /**
  * Check if the client IP is allowed for this key.
- * Empty allowedIPs = allow all.
+ * Empty allowedIPs = allow all. Entries are exact addresses, not subnets.
  */
 function isIpAllowed(req, allowedIPs) {
     if (!allowedIPs || allowedIPs.length === 0) return true;
 
-    const forwardedFor = req.headers['x-forwarded-for'];
-    const clientIp = (forwardedFor
-        ? forwardedFor.split(',')[0].trim()
-        : (req.ip || '')
-    ).replace(/^::ffff:/, '');
-
-    return allowedIPs.includes(clientIp);
+    const clientIp = getRequestIp(req);
+    return clientIp !== '' && allowedIPs.some(entry => normalizeIp(entry) === clientIp);
 }
 
 /**
@@ -49,17 +46,11 @@ function isIpAllowed(req, allowedIPs) {
  * Does not block the request.
  */
 function touchApiKey(apiKey, req) {
-    const forwardedFor = req.headers['x-forwarded-for'];
-    const clientIp = (forwardedFor
-        ? forwardedFor.split(',')[0].trim()
-        : (req.ip || '')
-    ).replace(/^::ffff:/, '');
-
     // Lazy-load to avoid circular deps at startup
     const ApiKey = require('../models/apiKeyModel');
     ApiKey.findByIdAndUpdate(apiKey._id, {
         lastUsedAt: new Date(),
-        lastUsedIP: clientIp,
+        lastUsedIP: getRequestIp(req),
     }).catch(() => {});
 }
 
@@ -112,31 +103,30 @@ async function requireAuth(req, res, next) {
         }
     }
 
-    // ── Session path (existing behaviour) ──
+    // ── Session path: an admin surface, so the panel whitelist applies ──
     if (!req.session || !req.session.authenticated) {
         logger.warn(`[Auth] Unauthorized request: ${req.method} ${req.path} (IP: ${req.ip})`);
         return res.status(401).json({ error: 'Authentication required' });
     }
 
-    next();
+    return requirePanelIp(req, res, next);
 }
 
 /**
  * Scope-based permission check middleware.
  *
+ * API key requests must have the specific scope in their key.scopes array, even
+ * when an admin cookie is sent along: requireAuth authenticated the key.
  * Admin sessions (req.session.authenticated) bypass scope checks — full access.
- * API key requests must have the specific scope in their key.scopes array.
  *
  * Usage: router.get('/users', requireAuth, requireScope('users:read'), handler)
  */
 function requireScope(scope) {
     return (req, res, next) => {
-        // Admin session = full access
-        if (req.session && req.session.authenticated) return next();
-
-        if (req.apiKey && req.apiKey.scopes && req.apiKey.scopes.includes(scope)) {
-            return next();
-        }
+        const allowed = req.apiKey
+            ? req.apiKey.scopes?.includes(scope)
+            : req.session?.authenticated;
+        if (allowed) return next();
 
         logger.warn(`[Auth] API key ${req.apiKey?.keyPrefix || '?'} missing scope: ${scope}`);
         return res.status(403).json({

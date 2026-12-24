@@ -78,6 +78,8 @@ services:
       PORT: 3000
       # Serve plain HTTP on PORT instead of Greenlock HTTPS (no domain needed).
       USE_CADDY: "true"
+      # The port is published directly, so no proxy may report the client IP.
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       # Dev defaults so the panel boots without a .env. Override for anything real.
       PANEL_DOMAIN: ${PANEL_DOMAIN:-localhost:3000}
       ACME_EMAIL: ${ACME_EMAIL:-dev@example.com}

@@ -1019,13 +1019,15 @@ Authorization: Bearer ck_your_key_here
 | \`sync:write\` | Trigger sync, kick users |
 | \`mcp:enabled\` | MCP JSON-RPC endpoint |
 
-Admin sessions (cookie) bypass scope checks entirely.
+Admin sessions (cookie) bypass scope checks entirely. When a request carries both an API key and a session cookie, the key and its scopes apply.
+
+If \`PANEL_IP_WHITELIST\` is set, \`/api/login\`, \`/api/login/totp\` and admin sessions work only from the listed addresses. API keys use their own IP list instead.
 
 ## Rate Limits
 
 - API keys have their own per-minute limit configured when the key is created (default: 60/min).
 - \`POST /login\`: 10 attempts per 15 minutes.
-- \`POST /login/totp\`: 8 attempts per 10 minutes.
+- \`POST /login/totp\`: 8 attempts per 10 minutes, and 10 codes per hour per account.
 - \`/files/{token}\` and \`/info/{token}\`: controlled by subscription rate limit settings.
 - Cascade deploy operations: 10 deploy requests per minute.
 
@@ -1556,13 +1558,14 @@ These endpoints are not under \`/api\` and are not part of this specification:
                 },
             },
             Forbidden: {
-                description: 'Missing required scope or API key IP not in allowlist',
+                description: 'Missing required scope, or client IP not allowed',
                 content: {
                     'application/json': {
                         schema: { $ref: '#/components/schemas/ScopeError' },
                         examples: {
                             scope: { value: { error: 'Insufficient permissions', required: 'users:write' } },
                             ip: { value: { error: 'IP address not allowed for this API key' } },
+                            panelIp: { value: { error: 'Forbidden' } },
                         },
                     },
                 },
@@ -1671,6 +1674,7 @@ These endpoints are not under \`/api\` and are not part of this specification:
                     202: { description: 'Two-factor verification required', content: { 'application/json': { schema: { $ref: '#/components/schemas/LoginResult' } } } },
                     400: { $ref: '#/components/responses/BadRequest' },
                     401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { description: 'Client IP not allowed', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     429: { $ref: '#/components/responses/RateLimited' },
                     500: { description: 'Internal error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },
@@ -1701,6 +1705,7 @@ These endpoints are not under \`/api\` and are not part of this specification:
                     200: { description: 'Authenticated', content: { 'application/json': { schema: { $ref: '#/components/schemas/LoginResult' } } } },
                     400: { $ref: '#/components/responses/BadRequest' },
                     401: { $ref: '#/components/responses/Unauthorized' },
+                    403: { description: 'Client IP not allowed', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                     429: { $ref: '#/components/responses/RateLimited' },
                     500: { description: 'Internal error', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
                 },

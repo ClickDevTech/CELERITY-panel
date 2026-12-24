@@ -1036,10 +1036,50 @@ volumes:
 | `REDIS_URL` | ❌ | Redis URL for cache (default: in-memory) |
 | `USE_CADDY` | ❌ | Serve plain HTTP on `PORT` behind a reverse proxy instead of Greenlock HTTPS. Used by `docker-compose.yml`/`docker-compose.dokploy.yml`. Unset = standalone HTTPS via Greenlock (needs a real domain + public ports 80/443) |
 | `PORT` | ❌ | Backend HTTP port when `USE_CADDY=true` (default: `3000`) |
-| `PANEL_IP_WHITELIST` | ❌ | IP whitelist for panel |
+| `TRUST_PROXY` | ❌ | Reverse proxies allowed to report the client IP: `false`, a number of proxies, or a comma-separated list of IPs/subnets. Default: one proxy with `USE_CADDY=true`, none otherwise. See [Reverse Proxy and Client IP](#reverse-proxy-and-client-ip) |
+| `PANEL_IP_WHITELIST` | ❌ | IPs and subnets (IPv4/IPv6, comma-separated) allowed to open the panel, sign in through the API, and use an admin session on `/api` and WebSockets. API keys, subscriptions and nodes are not affected |
 | `SYNC_INTERVAL` | ❌ | Sync interval in minutes (default: 2) |
 | `API_DOCS_ENABLED` | ❌ | Enable interactive API docs at `/api/docs` |
 | `LOG_LEVEL` | ❌ | Logging level (default: info) |
+
+### Reverse Proxy and Client IP
+
+IP whitelists and login limits need the real client address. A proxy reports it in `X-Forwarded-For`, but a client can send that header too, so the panel only believes proxies listed in `TRUST_PROXY`.
+
+| Setup | `TRUST_PROXY` |
+|-------|---------------|
+| `docker-compose.hub.yml`, ports 80/443 open to the internet | leave unset |
+| `docker-compose.yml` (Caddy), Dokploy (Traefik) | leave unset |
+| Your own nginx in front, `USE_CADDY=true` | leave unset |
+| Cloudflare or another proxy in front of the panel's own port 443 | its IPs/subnets, e.g. [Cloudflare ranges](https://www.cloudflare.com/ips/) |
+| Cloudflare, then your own proxy | Cloudflare ranges **and** your proxy's address as the panel sees it (with Docker often the `172.x` gateway) |
+
+- If a proxy is missing from the list, the log says `Ignored X-Forwarded-For from <address>`. Add the address only if it is your proxy. With `USE_CADDY=true` a missing proxy also breaks login, because the panel cannot tell the site is on HTTPS.
+- Use a number above `1` only when the server cannot be reached around the outer proxy. Otherwise clients can forge their address again.
+- With `USE_CADDY=true` never publish port `3000` to the internet: bind it to `127.0.0.1`.
+- Cloudflare in front of the bundled Caddy or Traefik: configure Cloudflare as a trusted proxy in Caddy/Traefik itself, `TRUST_PROXY` does not help there. An in-panel update resets local edits of `Caddyfile`.
+- TCP-level proxies (HAProxy in TCP mode, nginx `stream`) send no header, so the panel sees the proxy's address.
+- Without IPv6 in the Docker network, IPv6 clients may show up as an internal `172.x` address. Do not put the Docker subnet into `PANEL_IP_WHITELIST` or `TRUST_PROXY` when the panel ports are open to the internet.
+
+nginx must set these headers itself:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # WebSocket
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+}
+```
+
+Apply `.env` changes by recreating the container: `docker compose -f docker-compose.hub.yml up -d` (Docker Hub), `docker compose up -d` (source), or redeploy in Dokploy.
+
+**Locked out of 2FA?** After 10 codes within an hour, 2FA login for that account is closed until the hour ends. Restarting the panel container lifts the block. If it keeps coming back, someone knows the password: set `PANEL_IP_WHITELIST`, sign in and change it.
 
 ---
 

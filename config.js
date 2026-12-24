@@ -15,7 +15,16 @@ if (process.env.ENCRYPTION_KEY.length < 32) {
     process.exit(1);
 }
 
+let trustProxy;
+try {
+    trustProxy = require('./src/utils/trustProxy').parseTrustProxy();
+} catch (err) {
+    console.error(`[Config] Error: ${err.message}`);
+    process.exit(1);
+}
+
 module.exports = {
+    TRUST_PROXY: trustProxy,
     PANEL_DOMAIN: process.env.PANEL_DOMAIN,
     ACME_EMAIL: process.env.ACME_EMAIL,
     BASE_URL: `https://${process.env.PANEL_DOMAIN}`,

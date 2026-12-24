@@ -17,6 +17,8 @@ const cryptoService = require('../../services/cryptoService');
 const totpService = require('../../services/totpService');
 const config = require('../../../config');
 const logger = require('../../utils/logger');
+const { loginRateLimitKey } = require('../../utils/clientIp');
+const { isPanelIpAllowed } = require('../../utils/ipWhitelist');
 const { parseDurationSeconds } = require('../../utils/helpers');
 const { isServerlessNode } = require('../../utils/nodeTypes');
 const {
@@ -1140,54 +1142,10 @@ function validateHysteriaFormFields(fields) {
 
 // ─── IP Whitelist ────────────────────────────────────────────────────────────
 
-function parseIpWhitelist() {
-    const whitelist = config.PANEL_IP_WHITELIST || '';
-    if (!whitelist.trim()) return null;
-    return whitelist.split(',').map(ip => ip.trim()).filter(Boolean);
-}
-
-function isIpAllowed(clientIp, whitelist) {
-    if (!whitelist || whitelist.length === 0) return true;
-    const normalizedIp = clientIp.replace(/^::ffff:/, '');
-    for (const entry of whitelist) {
-        if (entry.includes('/')) {
-            if (isIpInCidr(normalizedIp, entry)) return true;
-        } else {
-            if (normalizedIp === entry) return true;
-        }
-    }
-    return false;
-}
-
-function isIpInCidr(ip, cidr) {
-    const [range, bits] = cidr.split('/');
-    const mask = parseInt(bits);
-    const ipNum = ipToNum(ip);
-    const rangeNum = ipToNum(range);
-    if (ipNum === null || rangeNum === null) return false;
-    const maskBits = ~((1 << (32 - mask)) - 1);
-    return (ipNum & maskBits) === (rangeNum & maskBits);
-}
-
-function ipToNum(ip) {
-    const parts = ip.split('.');
-    if (parts.length !== 4) return null;
-    return parts.reduce((acc, part) => (acc << 8) + parseInt(part), 0) >>> 0;
-}
-
 const checkIpWhitelist = (req, res, next) => {
-    const whitelist = parseIpWhitelist();
-    if (!whitelist) return next();
-    const forwardedFor = req.headers['x-forwarded-for'];
-    const clientIp = forwardedFor
-        ? forwardedFor.split(',')[0].trim()
-        : (req.ip || req.connection.remoteAddress || '');
-    if (!isIpAllowed(clientIp, whitelist)) {
-        logger.warn(`[Panel] Access denied for IP: ${clientIp}`);
-        // Generic response — do not leak that an IP whitelist exists.
-        return res.status(403).type('text/plain').send('Forbidden');
-    }
-    next();
+    if (isPanelIpAllowed(req)) return next();
+    // Generic response — do not leak that an IP whitelist exists.
+    return res.status(403).type('text/plain').send('Forbidden');
 };
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
@@ -1459,6 +1417,7 @@ function redirectSettingsSecurity(res, { message = null, error = null } = {}) {
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 5,
+    keyGenerator: loginRateLimitKey,
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) => {
@@ -1473,6 +1432,7 @@ const loginLimiter = rateLimit({
 const totpVerifyLimiter = rateLimit({
     windowMs: 10 * 60 * 1000,
     max: 8,
+    keyGenerator: loginRateLimitKey,
     standardHeaders: true,
     legacyHeaders: false,
     handler: async (req, res) => {

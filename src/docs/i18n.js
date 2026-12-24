@@ -47,13 +47,15 @@ Authorization: Bearer ck_your_key_here
 | \`sync:write\` | Запуск синхронизации, кик пользователей |
 | \`mcp:enabled\` | JSON-RPC эндпоинт MCP |
 
-Сессии администратора (cookie) полностью обходят проверку скоупов.
+Сессии администратора (cookie) полностью обходят проверку скоупов. Если в запросе есть и API-ключ, и cookie сессии, действуют ключ и его скоупы.
+
+Если задан \`PANEL_IP_WHITELIST\`, \`/api/login\`, \`/api/login/totp\` и сессии администратора работают только с адресов из списка. У API-ключей свой список IP.
 
 ## Лимиты Запросов
 
 - API-ключи имеют собственный лимит в минуту, заданный при создании ключа (по умолчанию: 60/мин).
 - \`POST /login\`: 10 попыток за 15 минут.
-- \`POST /login/totp\`: 8 попыток за 10 минут.
+- \`POST /login/totp\`: 8 попыток за 10 минут и 10 кодов в час на аккаунт.
 - \`/files/{token}\` и \`/info/{token}\`: управляются настройкой лимита подписок.
 - Операции развёртывания каскада: 10 запросов в минуту.
 
@@ -518,7 +520,8 @@ Virtual и CDN ноды не запускают setup, health-check, traffic col
             'Generic JSON response': 'Общий JSON-ответ',
             'Invalid request body or parameters': 'Неверное тело запроса или параметры',
             'Missing credentials, invalid/expired API key, or failed login': 'Нет учётных данных, API-ключ неверен/истёк или ошибка входа',
-            'Missing required scope or API key IP not in allowlist': 'Не хватает скоупа или IP API-ключа не в allowlist',
+            'Missing required scope, or client IP not allowed': 'Не хватает скоупа или IP клиента не разрешён',
+            'Client IP not allowed': 'IP клиента не разрешён',
             'API key or login rate limit exceeded (JSON body)': 'Превышен лимит API-ключа или входа (тело JSON)',
             'Subscription endpoint rate limit exceeded (plain text body)': 'Превышен лимит подписки (тело plain text)',
             'Page size (no hard server maximum; use reasonable values)': 'Размер страницы (жёсткого лимита на сервере нет; используйте разумные значения)',

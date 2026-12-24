@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const Admin = require('../../models/adminModel');
 const totpService = require('../../services/totpService');
 const logger = require('../../utils/logger');
+const { takeTotpAttempt, resetTotpAttempts } = require('../../utils/totpLoginGuard');
 const {
     loginLimiter,
     totpVerifyLimiter,
@@ -285,6 +286,16 @@ router.post('/totp', totpVerifyLimiter, async (req, res) => {
         }
 
         if (pending.type === 'login') {
+            if (!takeTotpAttempt(pending.username)) {
+                logger.warn(`[Panel] 2FA attempts exhausted for ${pending.username} (IP: ${req.ip})`);
+                // Not stored in the session: a restart must lift this block.
+                clearPanelTotpPending(req);
+                return renderPanelLoginPage(req, res, {
+                    error: res.locals.t?.('auth.tooManyTotpAttempts') || 'Too many verification attempts. Try again later.',
+                    status: 429,
+                });
+            }
+
             const secret = totpService.decryptSecret(pending.secretEncrypted);
             const isValid = await totpService.verifyToken({ secret, token });
             if (!isValid) {
@@ -292,6 +303,7 @@ router.post('/totp', totpVerifyLimiter, async (req, res) => {
                 return renderPanelTotpPage(res, pending, res.locals.t?.('auth.invalidTotp') || 'Invalid verification code');
             }
 
+            resetTotpAttempts(pending.username);
             req.session.authenticated = true;
             req.session.adminUsername = pending.username;
             await Admin.recordSuccessfulLogin(pending.username);
