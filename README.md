@@ -710,8 +710,11 @@ eye on free space (the dashboard shows a **Disk** chart and webhooks can alert
 you — see above). The most common cause of a full disk is Docker accumulating
 unused images, containers and logs over time.
 
-**Cap container log size** (prevents logs from filling the disk). Add to each
-service in your `docker-compose.yml`:
+**Container log size is capped by default** in the bundled compose files (3 files
+of 10 MB per service). The built-in updater does not change
+`docker-compose.hub.yml`, so on older Docker Hub installs download the current
+file, or add this to each service, then run
+`docker compose -f docker-compose.hub.yml up -d`:
 
 ```yaml
     logging:

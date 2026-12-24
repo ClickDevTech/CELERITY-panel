@@ -1,12 +1,20 @@
 # Hysteria Backend - Docker Compose
-# Запуск: docker-compose up -d
+# Run: docker-compose up -d
+
+# Cap container logs: json-file does not rotate by default and can fill the disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
-  # Redis - кэширование
+  # Redis - caching
   redis:
     image: redis:7-alpine
     container_name: hysteria-redis
     restart: always
+    logging: *default-logging
     command: redis-server --maxmemory 1gb --maxmemory-policy allkeys-lru --save ""
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -22,6 +30,7 @@ services:
     image: mongo:7
     container_name: hysteria-mongo
     restart: always
+    logging: *default-logging
     volumes:
       - mongo_data:/data/db
     environment:
@@ -30,18 +39,20 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
     healthcheck:
       test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')", "--quiet"]
-      interval: 5s
+      # Every mongosh run opens several connections that MongoDB logs, so probe rarely.
+      interval: 60s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      retries: 3
+      start_period: 60s
     networks:
       - hysteria-net
 
-  # Caddy - reverse proxy с автоматическим SSL
+  # Caddy - reverse proxy with automatic SSL
   caddy:
     image: caddy:2-alpine
     container_name: hysteria-caddy
     restart: always
+    logging: *default-logging
     ports:
       - "80:80/tcp"
       - "443:443/tcp"
@@ -62,6 +73,7 @@ services:
     build: .
     container_name: hysteria-backend
     restart: always
+    logging: *default-logging
     depends_on:
       mongo:
         condition: service_healthy
@@ -101,6 +113,7 @@ services:
     build: ./updater
     container_name: hysteria-updater
     restart: always
+    logging: *default-logging
     environment:
       UPDATE_MODE: source
       PROJECT_DIR: ${PWD}

@@ -11,11 +11,19 @@
 # (Caddy) or docker-compose.hub.yml. You can override any value below via a .env
 # file in this directory.
 
+# Cap container logs: json-file does not rotate by default and can fill the disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   redis:
     image: redis:7-alpine
     container_name: hysteria-redis-local
     restart: unless-stopped
+    logging: *default-logging
     command: redis-server --maxmemory 1gb --maxmemory-policy allkeys-lru --save ""
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -30,6 +38,7 @@ services:
     image: mongo:7
     container_name: hysteria-mongo-local
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - mongo_data:/data/db
     environment:
@@ -38,10 +47,11 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-localdevpassword}
     healthcheck:
       test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')", "--quiet"]
-      interval: 5s
+      # Every mongosh run opens several connections that MongoDB logs, so probe rarely.
+      interval: 60s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      retries: 3
+      start_period: 60s
     networks:
       - hysteria-net
 
@@ -49,6 +59,7 @@ services:
     build: .
     container_name: hysteria-backend-local
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       mongo:
         condition: service_healthy
