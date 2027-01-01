@@ -1,0 +1,59 @@
+<%
+    // Inspector content of one node row; cloned into the side dialog by workbench.js.
+    const serverless = node.type === 'virtual' || node.type === 'cdn';
+    const hasSsh = !!(node.ssh?.password || node.ssh?.privateKey);
+    const canRestart = !serverless && (hasSsh || (node.type === 'xray' && node.xray?.agentToken));
+    const protocol = { xray: 'Xray', hysteria: 'Hysteria 2', virtual: t('nodes.typeVirtualShort'), cdn: 'CDN' }[node.type || 'hysteria'];
+    const ports = node.type === 'cdn' ? [node.cdn?.port || 443]
+        : node.type === 'virtual' ? []
+        : [node.port, ...((node.type === 'xray' && node.xray?.extraInbounds) || []).map(inbound => inbound.port), node.portRange].filter(Boolean);
+    const domain = meta.displayDomain || '';
+%>
+<div class="entity-header">
+    <h2><span class="item-name"><% if (node.flag) { %><i class="flag"><%= node.flag %></i><% } %><%= node.name %></span></h2>
+    <% if (!serverless) { %>
+    <span class="row-tools">
+        <button type="button" class="ib" data-restart="<%= node._id %>" <%= canRestart ? '' : 'disabled' %> title="<%= t('nodes.restart') %>" aria-label="<%= t('nodes.restart') %>"><i class="ti ti-refresh"></i></button>
+        <a class="ib" href="/panel/nodes/<%= node._id %>" title="<%= t('common.settings') %>" aria-label="<%= t('common.settings') %>"><i class="ti ti-settings"></i></a>
+        <% if (hasSsh) { %><a class="ib" href="/panel/nodes/<%= node._id %>/terminal" title="<%= t('nodes.terminal') %>" aria-label="<%= t('nodes.terminal') %>"><i class="ti ti-terminal-2"></i></a><% } %>
+    </span>
+    <% } %>
+</div>
+<% if (node.comment) { %><p><%= node.comment %></p><% } %>
+<dl>
+    <% if (!serverless) { %><div><dt>IP</dt><dd><button type="button" class="copy" data-copy="<%= node.ip %>"><code><%= node.ip %></code><i class="ti ti-copy"></i></button></dd></div><% } %>
+    <% if (!serverless) { %><div><dt><%= t('common.status') %></dt><dd data-from="status"></dd></div><% } %>
+    <% if (!dashboard) { %><div><dt><%= t('nodes.activeColumn') %></dt><dd data-from="active"></dd></div><% } %>
+    <% if (domain) { %><div><dt><%= t('nodes.colDomain') %></dt><dd><button type="button" class="copy" data-copy="<%= domain %>"><code><%= domain %></code><i class="ti ti-copy"></i></button></dd></div><% } %>
+    <div><dt><%= t('nodes.groups') %></dt><dd><%= (node.groups || []).map(group => group.name).join(', ') || t('common.all') %></dd></div>
+    <div><dt><%= t('nodes.colProtocol') %></dt><dd><%= protocol %></dd></div>
+    <% if (meta.badges.length) { %><div><dt><%= t('nodes.colTransport') %></dt><dd><%= meta.badges.map(badge => badge.label).join(' · ') %></dd></div><% } %>
+    <% if (ports.length) { %><div><dt><%= t('common.ports') %></dt><dd><%= ports.join(', ') %></dd></div><% } %>
+    <% if (node.type === 'virtual') { %><div><dt><%= t('nodes.colStrategy') %></dt><dd><%= node.virtual?.strategy || 'leastLoad' %></dd></div><% } %>
+    <% if (node.type === 'cdn') { %><div><dt><%= t('nodes.colOrigin') %></dt><dd><%= node.cdn?.originNode?.name || '—' %></dd></div><% } %>
+    <% if (node.type === 'xray') { %>
+    <div><dt><%= t('nodes.xrayVersion') %></dt><dd><%= node.xrayVersion || '—' %></dd></div>
+    <div><dt><%= t('nodes.agentStatus') %></dt><dd><%= t('nodes.agent_' + (node.agentStatus || 'unknown')) %></dd></div>
+    <% } %>
+    <% if (!serverless) { %>
+    <div><dt><%= t('common.online') %></dt><dd><%= node.onlineUsers || 0 %><% if (node.maxOnlineUsers) { %> <%= t('common.of') %> <%= node.maxOnlineUsers %><% } %></dd></div>
+    <div><dt>CPU</dt><dd data-from="cpu"></dd></div>
+    <div><dt>RAM</dt><dd data-from="ram"></dd></div>
+    <div><dt><%= t('dashboard.disk') %></dt><dd data-from="disk"></dd></div>
+    <div><dt><%= t('dashboard.speed') %></dt><dd data-from="speed"></dd></div>
+    <% } %>
+</dl>
+<div class="links">
+    <a href="/panel/nodes/<%= node._id %>"><%= t('common.settings') %></a>
+    <% if (!serverless) { %>
+    <a href="/panel/nodes/<%= node._id %>/cron">Cron</a>
+    <a href="/panel/nodes/<%= node._id %>/outbounds">Outbounds</a>
+    <% } %>
+    <a href="/panel/network"><%= node.cascadeRole && node.cascadeRole !== 'standalone' ? t('nodes.cascadeRole') + ': ' + node.cascadeRole : t('network.title') %></a>
+    <% if (dashboard) { %><a href="/panel/nodes?q=<%= encodeURIComponent(node.ip || node.name) %>"><%= t('nodes.showInList') %> <i class="ti ti-arrow-right"></i></a><% } %>
+    <% if (!dashboard) { %>
+    <a href="/panel/nodes/add?cloneConfig=<%= node._id %>"><%= t('nodes.cloneNode') %></a>
+    <% if (!serverless && (ipProtocolCount || {})[node.ip] < 2) { %><a href="/panel/nodes/add?cloneFrom=<%= node._id %>"><%= t('nodes.addPairedProtocol') %></a><% } %>
+    <button type="button" class="link-danger" data-delete="<%= node._id %>"><i class="ti ti-trash"></i><%= t('common.delete') %></button>
+    <% } %>
+</div>

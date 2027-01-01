@@ -23,18 +23,18 @@
     --nm-pending: #64748b;
     --nm-deployed: #3b82f6;
     --nm-syncing: #eab308;
-    --nm-surface: #111113;
-    --nm-card: #141417;
-    --nm-card-border: #2a2a2f;
-    --nm-stage: #0b0b0d;
+    --nm-surface: #1b1b21;
+    --nm-card: #202027;
+    --nm-card-border: #303037;
+    --nm-stage: #141419;
 
     position: relative;
     display: flex;
     flex-direction: column;
-    height: calc(100vh - 170px);
+    height: calc(100dvh - 220px);
     min-height: 480px;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: 16px;
     background: var(--nm-stage);
     overflow: hidden;
     font-family: 'Twemoji Country Flags', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -87,8 +87,8 @@
 .network-page .nm-btn.icon { width: 32px; padding: 0; }
 .network-page .nm-btn.sm.icon { width: 28px; }
 .network-page .nm-btn.block { width: 100%; }
-.network-page .nm-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.network-page .nm-btn.primary:hover { background: #5558e6; }
+.network-page .nm-btn.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; }
+.network-page .nm-btn.primary:hover { background: #696aef; }
 .network-page .nm-btn.ghost { background: transparent; border-color: transparent; }
 .network-page .nm-btn.ghost:hover { background: rgba(255, 255, 255, 0.05); }
 .network-page .nm-btn.danger { background: transparent; border-color: rgba(239, 68, 68, 0.25); color: #f87171; }
@@ -130,7 +130,7 @@
 .network-page select.nm-input option { background: #1f1f23; color: var(--text-primary); }
 
 .network-page .nm-search { position: relative; display: flex; align-items: center; flex: 0 1 260px; min-width: 140px; }
-.network-page .nm-search > i { position: absolute; left: 10px; color: var(--text-muted); font-size: 15px; pointer-events: none; }
+.network-page .nm-search > i { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--text-muted); font-size: 15px; line-height: 1; pointer-events: none; }
 .network-page .nm-search .nm-input { padding-left: 32px; padding-right: 32px; }
 .network-page .nm-search .nm-kbd { position: absolute; right: 8px; pointer-events: none; }
 
@@ -272,7 +272,7 @@
     padding: 6px;
     border-radius: 12px;
     border: 1px solid var(--border-light);
-    background: rgba(20, 20, 23, 0.98);
+    background: #202027;
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
 }
 .network-page .nm-prob { display: flex; gap: 10px; width: 100%; padding: 9px 10px; border: none; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -491,8 +491,8 @@
     height: 24px;
     padding: 0 9px;
     border-radius: 999px;
-    border: 1px solid #2f2f35;
-    background: #18181b;
+    border: 1px solid #303037;
+    background: #202027;
     color: #d4d4d8;
     font-size: 11px;
     font-weight: 500;
@@ -640,7 +640,7 @@
 
 /* ==================== GRAPH VIEW ==================== */
 
-.network-page .nmg { position: absolute; inset: 0; overflow: hidden; background: #09090b; }
+.network-page .nmg { position: absolute; inset: 0; overflow: hidden; background: #141419; }
 .network-page .nmg::before { content: ''; position: absolute; inset: 0; background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.045) 1px, transparent 0); background-size: 24px 24px; pointer-events: none; }
 .network-page .nmg-cy { position: absolute; inset: 0; }
 .network-page .nmg-edges, .network-page .nmg-drag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
@@ -723,7 +723,7 @@
     opacity: 0;
     transform: scale(0.6);
     transition: opacity 0.15s, transform 0.15s;
-    box-shadow: 0 0 0 3px #09090b;
+    box-shadow: 0 0 0 3px #141419;
     touch-action: none;
 }
 .network-page .nmg-card.hover .nmg-handle, .network-page .nmg-card.sel .nmg-handle { opacity: 1; transform: scale(1); }
@@ -733,7 +733,7 @@
     z-index: 5;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: rgba(20, 20, 23, 0.92);
+    background: #202027;
 }
 .network-page .nm-zoom { right: 14px; bottom: 14px; display: flex; flex-direction: column; overflow: hidden; }
 .network-page .nm-zoom button { width: 34px; height: 34px; display: grid; place-items: center; border: none; background: transparent; color: var(--text-secondary); font-size: 16px; cursor: pointer; }
@@ -764,7 +764,7 @@
 
 /* ==================== GEO VIEW ==================== */
 
-.network-page .nmo { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(ellipse at 50% 40%, #0f1424 0%, #08090d 70%); }
+.network-page .nmo { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(ellipse at 50% 40%, #1c1c2b 0%, #141419 70%); }
 .network-page .nmo > svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .network-page .nmo > svg:active { cursor: grabbing; }
 .network-page .nmo .land { fill: #161a24; stroke: #252b3a; stroke-width: 0.6; vector-effect: non-scaling-stroke; }

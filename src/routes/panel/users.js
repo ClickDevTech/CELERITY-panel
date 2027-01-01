@@ -10,7 +10,7 @@ const expireScheduler = require('../../services/expireScheduler');
 const hwidDeviceService = require('../../services/hwidDeviceService');
 const webhookService = require('../../services/webhookService');
 const { render } = require('./helpers');
-const { getActiveGroups, invalidateGroupsCache, getSettings, invalidateUserCache, invalidateNodesCache } = require('../../utils/helpers');
+const { getActiveGroups, invalidateGroupsCache, getSettings, invalidateUserCache, invalidateNodesCache, escapeRegex } = require('../../utils/helpers');
 const { recomputeEnabled } = require('../../utils/userActivity');
 const { sanitizeUserComment } = require('../../utils/textSanitize');
 const logger = require('../../utils/logger');
@@ -26,71 +26,59 @@ async function isHwidFeatureEnabled() {
 // ==================== USERS ====================
 
 // GET /users - User list (with search and sorting)
+// Filters and sorting run in the database so they cover the whole set, not the page.
 router.get('/users', async (req, res) => {
     try {
-        const { enabled, group, page = 1, search, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+        const { enabled, expired, group, page = 1, search, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
         const limit = 50;
-        
+        const pageNumber = Math.max(parseInt(page, 10) || 1, 1);
+        const skip = (pageNumber - 1) * limit;
+
         // Hidden probe users never appear in listings or counts.
         const filter = { isProbe: { $ne: true } };
         if (enabled !== undefined) filter.enabled = enabled === 'true';
+        if (expired === '1') filter.expireAt = { $ne: null, $lt: new Date() };
         if (group) filter.groups = new mongoose.Types.ObjectId(group);
-        
+
         if (search && search.trim()) {
-            const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const searchRegex = new RegExp(escaped, 'i');
+            const searchRegex = new RegExp(escapeRegex(search.trim()), 'i');
             filter.$or = [
                 { userId: searchRegex },
-                { username: searchRegex }
+                { username: searchRegex },
+                { comment: searchRegex }
             ];
         }
-        
+
         let users;
         const order = sortOrder === 'asc' ? 1 : -1;
-        
-        if (sortBy === 'traffic') {
-            const pipeline = [
+        // Computed sort keys; an account without expiry counts as the latest date.
+        const sortKeys = {
+            traffic: { $add: [{ $ifNull: ['$traffic.tx', 0] }, { $ifNull: ['$traffic.rx', 0] }] },
+            expireAt: { $ifNull: ['$expireAt', new Date('9999-12-31')] },
+        };
+        const computed = Object.hasOwn(sortKeys, sortBy) ? sortKeys[sortBy] : null;
+
+        if (computed) {
+            const usersAggregated = await HyUser.aggregate([
                 { $match: filter },
-                {
-                    $addFields: {
-                        totalTraffic: { $add: [{ $ifNull: ['$traffic.tx', 0] }, { $ifNull: ['$traffic.rx', 0] }] }
-                    }
-                },
-                { $sort: { totalTraffic: order } },
-                { $skip: (page - 1) * limit },
+                { $addFields: { sortKey: computed } },
+                { $sort: { sortKey: order, _id: 1 } },
+                { $skip: skip },
                 { $limit: limit }
-            ];
-            
-            const usersAggregated = await HyUser.aggregate(pipeline);
+            ]);
             users = await HyUser.populate(usersAggregated, [
                 { path: 'groups', select: 'name color' }
             ]);
         } else {
-            let sortField = {};
-            switch (sortBy) {
-                case 'userId':
-                    sortField = { userId: order };
-                    break;
-                case 'username':
-                    sortField = { username: order };
-                    break;
-                case 'enabled':
-                    sortField = { enabled: order };
-                    break;
-                case 'createdAt':
-                default:
-                    sortField = { createdAt: order };
-                    break;
-            }
-            
+            const field = ['userId', 'username', 'enabled'].includes(sortBy) ? sortBy : 'createdAt';
             users = await HyUser.find(filter)
-                .sort(sortField)
-                .skip((page - 1) * limit)
+                .sort({ [field]: order, _id: 1 })
+                .skip(skip)
                 .limit(limit)
                 .populate('groups', 'name color')
                 .lean();
         }
-        
+
         const [total, groups] = await Promise.all([
             HyUser.countDocuments(filter),
             getActiveGroups(),
@@ -99,10 +87,11 @@ router.get('/users', async (req, res) => {
         render(res, 'users', {
             title: res.locals.locales.users.title,
             page: 'users',
+            workbench: true,
             users,
             groups,
             pagination: {
-                page: parseInt(page),
+                page: pageNumber,
                 limit,
                 total,
                 pages: Math.ceil(total / limit),
@@ -150,7 +139,7 @@ router.get('/users/:userId/edit', async (req, res) => {
         }
 
         render(res, 'user-form', {
-            title: `Редактирование ${user.userId}`,
+            title: `${res.locals.t('users.editTitle')}: ${user.username || user.userId}`,
             page: 'users',
             groups,
             user,
@@ -427,7 +416,7 @@ router.get('/users/:userId', async (req, res) => {
         }
         
         render(res, 'user-detail', {
-            title: `Пользователь ${user.userId}`,
+            title: `${res.locals.t('users.profileTitle')}: ${user.username || user.userId}`,
             page: 'users',
             user,
             allGroups,
@@ -480,7 +469,7 @@ router.get('/groups', async (req, res) => {
         }));
         
         render(res, 'groups', {
-            title: res.locals.locales.groups.title,
+            title: res.locals.t('nav.groups'),
             page: 'groups',
             groups: groupsWithCounts,
         });

@@ -1,0 +1,25 @@
+<%
+const finderSections = [
+    ['/panel', t('nav.dashboard')],
+    ['/panel/stats', t('nav.stats')],
+    ['/panel/nodes', t('nav.nodes')],
+    ['/panel/network', t('nav.network')],
+    ['/panel/broadcast', 'Broadcast'],
+    ['/panel/groups', t('nav.groups')],
+    ['/panel/users', t('nav.users')],
+    (typeof accessLogsEnabled !== 'undefined' && accessLogsEnabled) ? ['/panel/access-logs', t('nav.accessLogs')] : null,
+    (typeof probesEnabled !== 'undefined' && probesEnabled) ? ['/panel/probes', t('nav.probes')] : null,
+    ['/panel/settings', t('nav.settings')],
+].filter(Boolean).map(([url, label]) => ({ url, label }));
+const finderConfig = {
+    sections: finderSections,
+    kinds: { section: t('shell.kindSection'), node: t('shell.kindNode'), user: t('shell.kindUser') },
+    empty: t('shell.nothingFound'),
+    failed: t('shell.searchFailed'),
+};
+%>
+<dialog class="finder-dialog" id="finder" aria-label="<%= t('shell.quickSearch') %>">
+    <label><i class="ti ti-search"></i><input type="text" role="combobox" aria-expanded="true" aria-controls="finderList" autocomplete="off" spellcheck="false" placeholder="<%= t('shell.searchPlaceholder') %>"><kbd>Esc</kbd></label>
+    <div role="listbox" id="finderList"></div>
+</dialog>
+<script type="application/json" id="finderConfig"><%- JSON.stringify(finderConfig).replace(/</g, '\\u003c') %></script>

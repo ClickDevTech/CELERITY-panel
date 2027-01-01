@@ -277,7 +277,7 @@ router.get('/', async (req, res) => {
         // they are an abstraction over real sibling nodes and would only add
         // noise (no IP, always offline, no traffic of their own).
         const nodes = await HyNode.find({ active: true, type: { $nin: ['virtual', 'cdn'] } })
-            .select('name ip status onlineUsers maxOnlineUsers groups traffic type flag rankingCoefficient comment')
+            .select('name ip domain port portRange status onlineUsers maxOnlineUsers groups type flag rankingCoefficient comment cascadeRole xray xrayVersion agentStatus ssh.password ssh.privateKey')
             .populate('groups', 'name color')
             .sort({ rankingCoefficient: 1, name: 1 });
         
@@ -286,8 +286,11 @@ router.get('/', async (req, res) => {
         const totalTrafficBytes = (trafficStats.tx || 0) + (trafficStats.rx || 0);
         
         render(res, 'dashboard', {
-            title: 'Dashboard',
+            title: res.locals.locales.dashboard.title,
             page: 'dashboard',
+            workbench: true,
+            panelDomain: config.PANEL_DOMAIN || '',
+            buildNodeUiMeta,
             stats: {
                 users: { total: usersTotal, enabled: usersEnabled },
                 nodes: { total: nodesTotal, online: nodesOnline },
@@ -373,6 +376,7 @@ router.get('/nodes', async (req, res) => {
         render(res, 'nodes', {
             title: res.locals.locales.nodes.title,
             page: 'nodes',
+            workbench: true,
             nodes,
             groups,
             linksCount,
@@ -1060,7 +1064,7 @@ router.get('/nodes/:id', async (req, res) => {
         }
 
         render(res, 'node-form', {
-            title: `${res.locals.t('nodes.editNode')}: ${node.name}`,
+            title: `${res.locals.t('nodes.settingsTitle')}: ${node.name}`,
             page: 'nodes',
             node: renderNode,
             nodeConfigPreview,
@@ -1728,7 +1732,8 @@ router.get('/nodes/:id/terminal', async (req, res) => {
 
 // GET /panel/network - Redirect to nodes page (network map is a tab there)
 router.get('/network', (req, res) => {
-    res.redirect('/panel/nodes');
+    const map = ['chains', 'graph', 'geo'].includes(req.query.map) ? '&map=' + req.query.map : '';
+    res.redirect('/panel/nodes?view=network' + map);
 });
 
 // ==================== STATS ====================

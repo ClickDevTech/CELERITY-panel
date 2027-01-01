@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#6366f1">
     <title><%= typeof t !== 'undefined' ? t('terminal.title') : 'SSH Terminal' %> - <%= node.name %></title>
     <%- include('partials/favicon') %>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
@@ -19,8 +20,8 @@
         }
         
         .header {
-            background: #161b22;
-            border-bottom: 1px solid #30363d;
+            background: #1b1b21;
+            border-bottom: 1px solid #303037;
             padding: 12px 20px;
             display: flex;
             align-items: center;
@@ -74,19 +75,26 @@
         
         .btn {
             padding: 6px 12px;
-            border: 1px solid #30363d;
-            border-radius: 6px;
-            background: #21262d;
+            border: 1px solid #303037;
+            border-radius: 8px;
+            background: #2b2b33;
             color: #c9d1d9;
             font-size: 12px;
             cursor: pointer;
             transition: all 0.15s;
         }
         
-        .btn:hover { background: #30363d; }
+        .btn:hover { background: #383842; }
+        .btn:focus-visible { outline: 2px solid #a9aaff; outline-offset: 2px; }
         .btn-danger { border-color: #f85149; color: #f85149; }
         .btn-danger:hover { background: #f8514922; }
         
+        @media (max-width: 600px) {
+            .header { padding: 10px 12px; gap: 10px; flex-wrap: wrap; }
+            .header h1 { font-size: 14px; }
+            .header-left { flex-wrap: wrap; gap: 6px 12px; }
+        }
+
         .terminal-container {
             flex: 1;
             padding: 10px;

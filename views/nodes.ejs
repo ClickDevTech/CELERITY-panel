@@ -20,408 +20,187 @@ function nodeMetaFor(node) {
         labels: nodeMetaLabels,
     });
 }
+const statusText = {
+    online: t('nodes.statusOnline'),
+    offline: t('nodes.statusOffline'),
+    error: t('nodes.statusError'),
+    syncing: t('nodes.statusSyncing'),
+};
+const statusRank = { online: 0, syncing: 1, error: 2, offline: 3 };
 %>
 
-<div class="page-header sticky-header">
-    <div class="page-header-left">
-        <div class="view-tabs">
-            <button class="view-tab active" id="tabList" onclick="switchNodesView('list')">
-                <i class="ti ti-list"></i> <%= t('nodes.title') %>
-                <span class="tab-badge"><%= nodes.length %></span>
-            </button>
-            <button class="view-tab" id="tabNetwork" onclick="switchNodesView('network')">
-                <i class="ti ti-topology-star-3"></i> <%= t('network.title') %>
-                <% if (linksCount) { %><span class="tab-badge"><%= linksCount %></span><% } %>
-            </button>
-        </div>
-    </div>
-    <div class="page-header-center" id="listFilters">
-        <div class="filters-bar">
-            <select id="filterStatus" class="filter-select" onchange="applyFilters()">
-                <option value=""><%= t('nodes.allStatuses') %></option>
-                <option value="online"><%= t('nodes.statusOnline') %></option>
-                <option value="offline"><%= t('nodes.statusOffline') %></option>
-                <option value="error"><%= t('nodes.statusError') %></option>
-            </select>
-            <select id="filterGroup" class="filter-select" onchange="applyFilters()">
-                <option value=""><%= t('users.allGroups') %></option>
-                <% if (groups) { groups.forEach(group => { %>
-                <option value="<%= group._id %>"><%= group.name %></option>
-                <% }); } %>
-            </select>
-            <select id="sortNodes" class="filter-select" onchange="sortNodesTable()">
-                <option value="ranking"><%= t('nodes.sortByPriority') %></option>
-                <option value="name"><%= t('nodes.sortByName') %></option>
-                <option value="online"><%= t('nodes.sortByOnline') %></option>
-                <option value="status"><%= t('nodes.sortByStatus') %></option>
-            </select>
-            <span id="resultsCount" class="filter-count"></span>
-        </div>
-    </div>
-    <div class="page-header-center" id="networkToolbar" style="display:none">
-        <div class="filters-bar" role="group" aria-label="<%= t('network.map.viewSwitch') %>">
-            <button type="button" class="btn btn-sm" data-nm-view="chains" title="<%= t('network.map.viewChainsHint') %>">
-                <i class="ti ti-route"></i> <%= t('network.map.viewChains') %>
-            </button>
-            <button type="button" class="btn btn-sm" data-nm-view="graph" title="<%= t('network.map.viewGraphHint') %>">
-                <i class="ti ti-topology-star-3"></i> <%= t('network.map.viewGraph') %>
-            </button>
-            <button type="button" class="btn btn-sm" data-nm-view="geo" title="<%= t('network.map.viewGeoHint') %>">
-                <i class="ti ti-world"></i> <%= t('network.map.viewGeo') %> <span class="nm-view-hint"><%= t('network.map.overview') %></span>
-            </button>
-            <button type="button" class="btn btn-sm" id="btnNetworkRefresh" title="<%= t('network.refresh') %>" aria-label="<%= t('network.refresh') %>">
-                <i class="ti ti-refresh"></i>
-            </button>
-        </div>
-    </div>
-    <div class="page-header-right" id="listActions">
-        <a href="/panel/broadcast" target="_blank" class="btn"><i class="ti ti-broadcast"></i> <%= t('nodes.broadcastTerminal') %></a>
-        <a href="/panel/nodes/add" class="btn btn-primary"><i class="ti ti-server-2"></i> <%= t('nodes.addNode') %></a>
-    </div>
-    <div class="page-header-right" id="networkActions" style="display:none">
-        <button type="button" class="btn btn-primary" id="btnAddLink"><i class="ti ti-link-plus"></i> <%= t('network.addLink') %></button>
-    </div>
-</div>
+<div class="desk nodes" data-list="client">
+    <header class="tools">
+        <button type="button" class="ib" data-fold title="<%= t('shell.foldMenu') %>" aria-label="<%= t('shell.foldMenu') %>"><i class="ti ti-layout-sidebar"></i></button>
+        <h1><%= t('nodes.title') %></h1>
+        <button type="button" class="find" data-find><i class="ti ti-search"></i><span><%= t('shell.quickSearch') %></span><kbd>Ctrl K</kbd></button>
+        <a href="/panel/nodes/add" class="primary" data-list-only aria-label="<%= t('nodes.addNode') %>"><i class="ti ti-plus"></i><%= t('nodes.addNode') %></a>
+        <button type="button" class="primary" id="btnAddLink" data-network-only aria-label="<%= t('network.addLink') %>" hidden><i class="ti ti-link-plus"></i><%= t('network.addLink') %></button>
+    </header>
 
-<div id="viewList">
-<div class="card">
-    <div class="card-body no-padding">
-        <div class="table-wrapper">
-            <table class="table" id="nodesTable">
-                <thead>
-                    <tr>
-                        <th style="width:32px;text-align:center" title="<%= t('nodes.sortByPriority') %>">#</th>
-                        <th><%= t('common.name') %></th>
-                        <th><%= t('common.server') %></th>
-                        <th><%= t('common.ports') %></th>
-                        <th><%= t('common.status') %></th>
-                        <th class="node-active-col"><%= t('nodes.activeColumn') %></th>
-                        <th><%= t('common.online') %></th>
-                        <th><%= t('nodes.groups') %></th>
-                        <th><%= t('nodes.nodeInfo') %></th>
-                        <th><%= t('common.actions') %></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <% if (nodes.length === 0) { %>
-                    <tr>
-                        <td colspan="10" class="text-center text-muted">
-                            <div class="empty-state">
-                                <span class="empty-icon"><i class="ti ti-server"></i></span>
-                                <p><%= t('nodes.noNodes') %></p>
-                                <a href="/panel/nodes/add" class="btn btn-primary"><i class="ti ti-plus"></i> <%= t('nodes.addFirstNode') %></a>
-                            </div>
-                        </td>
-                    </tr>
-                    <% } %>
-                    <% nodes.forEach(node => { 
-                        const groupIds = (node.groups || []).map(g => g._id?.toString() || g.toString()).join(',');
-                        const nodeMeta = nodeMetaFor(node);
-                    %>
-                    <tr class="node-row"
-                        data-status="<%= node.status %>"
-                        data-groups="<%= groupIds %>"
-                        data-active="<%= node.active %>"
-                        data-type="<%= node.type || 'hysteria' %>"
-                        data-id="<%= node._id %>"
-                        data-name="<%= (node.name || '').replace(/"/g, '&quot;') %>"
-                        data-ranking="<%= node.rankingCoefficient || 1 %>"
-                        data-online="<%= node.onlineUsers || 0 %>">
-                        <td class="drag-handle" title="<%= t('nodes.dragToReorder') %>" style="text-align:center"><span class="ranking-num"><%= node.rankingCoefficient || 1 %></span><i class="ti ti-grip-vertical" style="color:var(--text-muted)"></i></td>
-                        <td>
-                            <div class="node-name-cell">
-                                <% if (node.flag) { %><span class="node-flag"><%= node.flag %></span><% } %>
-                                <div>
-                                    <strong><%= node.name %></strong>
-                                    <% if (node.type === 'xray') { %>
-                                    <img src="/img/xray.svg" alt="Xray" title="Xray VLESS" style="width:16px;height:16px;vertical-align:middle;margin-left:6px;opacity:0.7;">
-                                    <% } else if (node.type === 'virtual') { %>
-                                    <i class="ti ti-route" title="Virtual / Balancer" style="font-size:16px;vertical-align:middle;margin-left:6px;opacity:0.7;"></i>
-                                    <% } else if (node.type === 'cdn') { %>
-                                    <i class="ti ti-cloud-network" title="CDN" style="font-size:16px;vertical-align:middle;margin-left:6px;opacity:0.7;"></i>
-                                    <% } else { %>
-                                    <img src="/img/hysteria.svg" alt="Hysteria" title="Hysteria 2" style="width:16px;height:16px;vertical-align:middle;margin-left:6px;opacity:0.7;">
-                                    <% } %>
-                                    <% if (node.type !== 'virtual' && node.type !== 'cdn' && (ipProtocolCount || {})[node.ip] > 1) { %>
-                                    <span class="badge-cascade relay" title="<%= t('nodes.dualProtocol') %>"><i class="ti ti-layers-subtract" style="font-size:10px;"></i> dual</span>
-                                    <% } %>
-                                    <% if (node.cascadeRole && node.cascadeRole !== 'standalone') { %>
-                                    <span class="badge-cascade <%= node.cascadeRole %>"><%= node.cascadeRole.toUpperCase() %></span>
-                                    <% } %>
-                                    <% if (nodeMeta.badges && nodeMeta.badges.length > 0) { %>
-                                    <div class="node-meta-strip">
-                                        <% nodeMeta.badges.forEach(badge => { %>
-                                        <span class="<%= badge.className %>" title="<%= badge.title %>">
-                                            <i class="<%= badge.icon %>"></i><%= badge.label %>
-                                        </span>
-                                        <% }); %>
-                                    </div>
-                                    <% } %>
-                                    <% if (nodeMeta.displayDomain) { %>
-                                    <small class="node-domain-line"><i class="ti ti-world"></i> <%= nodeMeta.displayDomain %></small>
-                                    <% } %>
-                                    <% if (node.comment) { %>
-                                    <br><small class="node-comment" title="<%= node.comment %>"><i class="ti ti-message-circle"></i> <%= node.comment %></small>
-                                    <% } %>
-                                </div>
-                            </div>
-                        </td>
-                        <td>
-                            <% if (node.type === 'virtual') { %>
-                                <span class="text-muted">—</span>
-                            <% } else if (node.type === 'cdn') { %>
-                                <span class="text-muted">CDN → <%= node.cdn?.originNode?.name || 'origin' %></span>
-                            <% } else { %>
-                                <code><%= node.ip %></code>
-                            <% } %>
-                        </td>
-                        <td>
-                            <% if (node.type === 'virtual') { %>
-                                <span class="text-muted" title="<%= (node.virtual && node.virtual.strategy) || 'leastLoad' %>">
-                                    <i class="ti ti-route"></i> <%= (node.virtual && node.virtual.strategy) || 'leastLoad' %>
-                                </span>
-                            <% } else if (node.type === 'cdn') { %>
-                                <code><%= node.cdn?.port || 443 %></code>
-                            <% } else if (node.type === 'xray' && node.xray && Array.isArray(node.xray.extraInbounds) && node.xray.extraInbounds.length > 0) { %>
-                                <div class="port-chip-list">
-                                    <span class="port-chip" title="<%= (node.xray.transport || 'tcp') %>/<%= (node.xray.security || 'reality') %>"><%= node.port %></span>
-                                    <% node.xray.extraInbounds.forEach(function(ei) { %>
-                                        <span class="port-chip port-chip-extra" title="<%= ei.transport %>/<%= ei.security %><%= ei.label ? ' — ' + ei.label : '' %>"><%= ei.port %></span>
-                                    <% }); %>
-                                </div>
-                            <% } else { %>
-                                <code><%= node.port %></code>
-                            <% } %>
-                            <% if (node.type !== 'virtual' && node.type !== 'cdn' && node.portRange) { %>
-                            <br><small class="text-muted">hop: <%= node.portRange %></small>
-                            <% } %>
-                        </td>
-                        <td>
-                            <% if (node.type === 'virtual') { %>
-                                <span class="badge badge-secondary" data-node-status-badge data-node-id="<%= node._id %>" data-node-virtual-status="true" title="<%= t('nodes.virtualNoStatus') %>">virtual</span>
-                            <% } else if (node.type === 'cdn') { %>
-                                <span class="badge badge-secondary" data-node-status-badge data-node-id="<%= node._id %>" data-node-virtual-status="true">cdn</span>
-                            <% } else { %>
-                                <span class="badge badge-<%= node.status === 'online' ? 'success' : (node.status === 'error' ? 'danger' : 'warning') %>" data-node-status-badge data-node-id="<%= node._id %>">
-                                    <%= node.status %>
-                                </span>
-                            <% } %>
-                            <% if (reachabilityOf(node) === 'cascade') { %>
-                            <span class="badge badge-success" title="<%= t('nodes.viaCascadeHint') %>"><%= t('nodes.viaCascade') %></span>
-                            <% } %>
-                            <% if (!node.active) { %>
-                            <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>"><%= t('nodes.off') %></span>
-                            <% } else { %>
-                            <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>" style="display:none"><%= t('nodes.off') %></span>
-                            <% } %>
-                        </td>
-                        <td class="node-active-col">
-                            <label class="toggle-switch node-active-toggle" title="<%= node.active ? t('nodes.disableActiveTitle') : t('nodes.enableActiveTitle') %>">
-                                <input type="checkbox"
-                                       data-node-active-input
-                                       data-node-id="<%= node._id %>"
-                                       data-node-name="<%= node.name %>"
-                                       aria-label="<%= node.active ? t('nodes.disableActiveAria') : t('nodes.enableActiveAria') %>: <%= node.name %>"
-                                       <%= node.active ? 'checked' : '' %>
-                                       onchange="toggleNodeActive('<%= node._id %>', this.checked)">
-                                <span class="toggle-slider"></span>
-                            </label>
-                        </td>
-                        <td>
-                            <% if (node.type === 'virtual' || node.type === 'cdn') { %>
-                                <span class="text-muted">—</span>
-                            <% } else { %>
-                                <span class="<%= node.maxOnlineUsers && node.onlineUsers >= node.maxOnlineUsers ? 'text-danger' : '' %>">
-                                    <%= node.onlineUsers || 0 %><% if (node.maxOnlineUsers) { %>/<%= node.maxOnlineUsers %><% } %>
-                                </span>
-                            <% } %>
-                        </td>
-                        <td>
-                            <% if (node.groups && node.groups.length > 0) { %>
-                                <% node.groups.slice(0,2).forEach(group => { %>
-                                    <span class="group-tag-sm" style="background: <%= group.color %>20; border-color: <%= group.color %>; color: <%= group.color %>">
-                                        <%= group.name %>
-                                    </span>
-                                <% }); %>
-                                <% if (node.groups.length > 2) { %>
-                                    <span class="group-more">+<%= node.groups.length - 2 %></span>
-                                <% } %>
-                            <% } else { %>
-                                <span class="text-muted"><%= t('common.all') %></span>
-                            <% } %>
-                        </td>
-                        <td class="node-info-cell">
-                            <% if (node.type === 'xray') { %>
-                                <% if (node.xrayVersion) { %>
-                                <span class="node-info-badge" title="<%= t('nodes.xrayVersion') %>">
-                                    <img src="/img/xray.svg" style="width:12px;height:12px;vertical-align:middle;"> v<%= node.xrayVersion %>
-                                </span>
-                                <% } %>
-                                <span class="node-info-badge badge-agent-<%= node.agentStatus || 'unknown' %>" title="<%= t('nodes.agentStatus') %>">
-                                    <i class="ti ti-cpu"></i> <%= node.agentStatus || 'unknown' %>
-                                </span>
-                                <% if (node.xrayStandby) { %>
-                                <span class="node-info-badge" title="<%= t('nodes.xrayStandbyHint') %>"><i class="ti ti-player-pause"></i> <%= t('nodes.xrayStandby') %></span>
-                                <% } %>
-                                <% const rgState = node.xray?.realityGuard?.status; %>
-                                <% if (node.xray?.realityGuard?.mode !== 'off' && (rgState === 'dead' || rgState === 'no_candidate')) { %>
-                                <span class="node-info-badge badge-agent-offline"
-                                      title="<%= t(rgState === 'dead' ? 'nodes.realityGuardStatusDead' : 'nodes.realityGuardStatusNoCandidate') %><%= node.xray.realityGuard.lastError ? ': ' + node.xray.realityGuard.lastError : '' %>">
-                                    <i class="ti ti-alert-triangle"></i> <%= t('nodes.realityGuardBadge') %>
-                                </span>
-                                <% } else if (node.xray?.realityGuard?.mode !== 'off' && node.xray?.realityGuard?.warning) { %>
-                                <span class="node-info-badge badge-agent-unknown"
-                                      title="<%= t('nodes.realityGuardWarningTitle') %>: <%= t('nodes.realityGuardWarningNoH2') %>">
-                                    <i class="ti ti-alert-circle"></i> <%= t('nodes.realityGuardWarningBadge') %>
-                                </span>
-                                <% } %>
-                            <% } else { %>
-                                <span class="text-muted">—</span>
-                            <% } %>
-                            <%
-                                const probeInfo = (typeof probeSummary !== 'undefined' && probeSummary)
-                                    ? probeSummary[String(node._id)]
-                                    : null;
-                            %>
-                            <% if (probeInfo) { %>
-                                <span class="probe-badge <%= probeInfo.failing > 0 ? 'probe-badge-fail' : 'probe-badge-ok' %>"
-                                      title="<%= t('probes.badgeTitle') %>">
-                                    <i class="ti ti-radar"></i>
-                                    <%= probeInfo.checks - probeInfo.failing %>/<%= probeInfo.checks %>
-                                </span>
-                            <% } %>
-                        </td>
-                        <td class="td-actions">
-                            <div class="node-actions">
-                                <% if (node.type !== 'virtual' && node.type !== 'cdn') { %>
-                                    <a href="/panel/nodes/<%= node._id %>/terminal" class="btn-icon" title="<%= t('nodes.terminal') %>" <%= !node.ssh?.password && !node.ssh?.privateKey ? 'style="pointer-events:none;opacity:0.5"' : '' %>><i class="ti ti-terminal-2"></i></a>
-                                <% } %>
-                                <a href="/panel/nodes/<%= node._id %>" class="btn-icon" title="<%= t('common.edit') %>"><i class="ti ti-pencil"></i></a>
-                                <%- include('partials/nodes/more-menu', { node: node }) %>
-                                <button class="btn-icon btn-icon-danger" onclick="deleteNode('<%= node._id %>')" title="<%= t('common.delete') %>"><i class="ti ti-trash"></i></button>
-                            </div>
-                        </td>
-                    </tr>
-                    <% }); %>
-                </tbody>
-            </table>
+    <nav class="node-nav" aria-label="<%= t('nodes.title') %>">
+        <button type="button" id="tabList" aria-current="true" onclick="switchNodesView('list')"><i class="ti ti-list"></i><%= t('nodes.title') %> <span><%= nodes.length %></span></button>
+        <button type="button" id="tabNetwork" onclick="switchNodesView('network')"><i class="ti ti-topology-star-3"></i><%= t('network.title') %><% if (linksCount) { %> <span><%= linksCount %></span><% } %></button>
+        <a href="/panel/broadcast" target="_blank" rel="noopener"><i class="ti ti-broadcast"></i><%= t('nodes.broadcastTerminal') %></a>
+    </nav>
+
+    <div id="networkToolbar" class="network-toolbar" style="display:none">
+        <div class="segment" role="group" aria-label="<%= t('network.map.viewSwitch') %>">
+            <button type="button" data-nm-view="chains" title="<%= t('network.map.viewChainsHint') %>"><i class="ti ti-route"></i><%= t('network.map.viewChains') %></button>
+            <button type="button" data-nm-view="graph" title="<%= t('network.map.viewGraphHint') %>"><i class="ti ti-topology-star-3"></i><%= t('network.map.viewGraph') %></button>
+            <button type="button" data-nm-view="geo" title="<%= t('network.map.viewGeoHint') %>"><i class="ti ti-world"></i><%= t('network.map.viewGeo') %> <span class="nm-view-hint"><%= t('network.map.overview') %></span></button>
         </div>
-        
-        <!-- Mobile Cards -->
-        <div class="mobile-nodes-list">
-            <% if (nodes.length === 0) { %>
-                <div style="text-align: center; padding: 40px 20px;">
-                    <p style="color: var(--text-muted); margin-bottom: 16px;"><%= t('nodes.noNodes') %></p>
-                    <a href="/panel/nodes/add" class="btn btn-primary btn-sm"><%= t('nodes.addFirstNode') %></a>
-                </div>
+        <button type="button" class="ib" id="btnNetworkRefresh" title="<%= t('network.refresh') %>" aria-label="<%= t('network.refresh') %>"><i class="ti ti-refresh"></i></button>
+    </div>
+
+    <div id="viewList">
+        <section class="surface listing">
+            <header>
+                <select data-filter="status" aria-label="<%= t('common.status') %>">
+                    <option value=""><%= t('nodes.allStatuses') %></option>
+                    <option value="online"><%= statusText.online %></option>
+                    <option value="offline"><%= statusText.offline %></option>
+                    <option value="error"><%= statusText.error %></option>
+                    <option value="syncing"><%= statusText.syncing %></option>
+                </select>
+                <select data-filter="groups" aria-label="<%= t('nodes.groups') %>">
+                    <option value=""><%= t('users.allGroups') %></option>
+                    <% (groups || []).forEach(group => { %>
+                    <option value="<%= group._id %>"><%= group.name %></option>
+                    <% }) %>
+                </select>
+                <button type="button" data-priority data-reset aria-pressed="true" title="<%= t('nodes.resetToPriority') %>"><%= t('nodes.sortByPriority') %></button>
+                <span class="filter-count" data-count role="status"></span>
+                <label class="lookup"><i class="ti ti-search"></i><input type="search" data-search aria-label="<%= t('nodes.searchNodes') %>" placeholder="<%= t('nodes.searchNodes') %>"><kbd>/</kbd></label>
+                <button type="button" class="ib" data-density aria-pressed="false" title="<%= t('shell.density') %>" aria-label="<%= t('shell.density') %>"><i class="ti ti-line-height"></i></button>
+            </header>
+            <% if (loadBalancingEnabled) { %>
+            <p class="list-note"><i class="ti ti-info-circle"></i><%= t('nodes.lbDragHint') %></p>
             <% } %>
-            <% nodes.forEach(node => { 
-                const groupIds = (node.groups || []).map(g => g._id?.toString() || g.toString()).join(',');
-                const nodeMeta = nodeMetaFor(node);
-            %>
-                <div class="mobile-node-card node-row-mobile"
-                     data-status="<%= node.status %>"
-                     data-groups="<%= groupIds %>"
-                     data-active="<%= node.active %>"
-                     data-type="<%= node.type || 'hysteria' %>"
-                     data-id="<%= node._id %>"
-                     data-name="<%= (node.name || '').replace(/"/g, '&quot;') %>"
-                     data-ranking="<%= node.rankingCoefficient || 1 %>"
-                     data-online="<%= node.onlineUsers || 0 %>">
-                    <div class="mobile-node-header">
-                        <div class="mobile-node-title">
-                            <% if (node.flag) { %><span><%= node.flag %></span><% } %>
-                            <strong><%= node.name %></strong>
-                            <% if (node.type === 'xray') { %>
-                            <img src="/img/xray.svg" alt="Xray" title="Xray VLESS" style="width:14px;height:14px;vertical-align:middle;opacity:0.7;">
-                            <% } else if (node.type === 'virtual') { %>
-                            <i class="ti ti-route" title="Virtual / Balancer" style="font-size:14px;vertical-align:middle;opacity:0.7;"></i>
-                            <% } else if (node.type === 'cdn') { %>
-                            <i class="ti ti-cloud-network" title="CDN" style="font-size:14px;vertical-align:middle;opacity:0.7;"></i>
-                            <% } else { %>
-                            <img src="/img/hysteria.svg" alt="Hysteria" title="Hysteria 2" style="width:14px;height:14px;vertical-align:middle;opacity:0.7;">
-                            <% } %>
-                            <code style="font-size: 11px;"><%= node.type === 'virtual'
-                                ? ((node.virtual && node.virtual.strategy) || 'leastLoad')
-                                : (node.type === 'cdn' ? (node.cdn?.domain || `${node.cdn?.edges?.length || 0} edges`) : node.ip) %></code>
-                            <% if (nodeMeta.badges && nodeMeta.badges.length > 0) { %>
-                            <div class="node-meta-strip node-meta-strip-mobile">
-                                <% nodeMeta.badges.forEach(badge => { %>
-                                <span class="<%= badge.className %>" title="<%= badge.title %>">
-                                    <i class="<%= badge.icon %>"></i><%= badge.label %>
+            <div class="list-viewport">
+                <table id="nodesTable" aria-label="<%= t('nodes.title') %>">
+                    <thead><tr>
+                        <th class="pick"><span class="sr-only"><%= t('nodes.sortByPriority') %></span></th>
+                        <th><button type="button" data-sort="name"><%= t('dashboard.node') %><i class="ti ti-arrows-sort"></i></button></th>
+                        <th class="detail"><%= t('nodes.colProtocol') %></th>
+                        <th class="wide"><%= t('common.ports') %></th>
+                        <th class="wide"><%= t('nodes.colGroup') %></th>
+                        <th><button type="button" data-sort="state"><%= t('common.status') %><i class="ti ti-arrows-sort"></i></button></th>
+                        <th class="number"><button type="button" data-sort="online"><%= t('common.online') %><i class="ti ti-arrows-sort"></i></button></th>
+                        <th class="detail center"><%= t('nodes.activeColumn') %></th>
+                        <th class="action-cell"><%= t('common.actions') %></th>
+                        <th class="go"></th>
+                    </tr></thead>
+                    <tbody>
+                    <% nodes.forEach(node => {
+                        const meta = nodeMetaFor(node);
+                        const type = node.type || 'hysteria';
+                        const serverless = type === 'virtual' || type === 'cdn';
+                        const hasSsh = !!(node.ssh?.password || node.ssh?.privateKey);
+                        const canRestart = !serverless && (hasSsh || (type === 'xray' && node.xray?.agentToken));
+                        const protocol = { xray: 'Xray', hysteria: 'Hysteria 2', virtual: t('nodes.typeVirtualShort'), cdn: 'CDN' }[type];
+                        const ports = type === 'cdn' ? [node.cdn?.port || 443]
+                            : type === 'virtual' ? []
+                            : [node.port, ...((type === 'xray' && node.xray?.extraInbounds) || []).map(inbound => inbound.port)].filter(Boolean);
+                        const cascade = node.cascadeRole && node.cascadeRole !== 'standalone' ? node.cascadeRole : '';
+                        const guard = type === 'xray' && node.xray?.realityGuard?.mode !== 'off' ? node.xray?.realityGuard : null;
+                        const probe = (typeof probeSummary !== 'undefined' && probeSummary) ? probeSummary[String(node._id)] : null;
+                        const address = type === 'virtual' ? (node.virtual?.strategy || 'leastLoad')
+                            : type === 'cdn' ? 'CDN → ' + (node.cdn?.originNode?.name || 'origin')
+                            : node.ip;
+                    %>
+                        <tr tabindex="0" data-open="<%= node._id %>" data-name="<%= node.name %>" data-type="<%= type %>"
+                            data-status="<%= node.status %>" data-state="<%= statusRank[node.status] ?? 4 %>"
+                            data-groups="<%= (node.groups || []).map(group => group._id).join(' ') %>"
+                            data-online="<%= node.onlineUsers || 0 %>" data-cpu="-1" data-ssh="<%= hasSsh ? 1 : 0 %>"
+                            data-text="<%= [node.name, node.ip, meta.displayDomain, node.comment, protocol, ports.join(' '), node.portRange, ...meta.badges.map(badge => badge.label)].filter(Boolean).join(' ') %>">
+                            <td class="pick"><button type="button" class="reorder" title="<%= t('nodes.dragToReorder') %> · ↑ ↓" aria-label="<%= t('nodes.sortByPriority') %>: <%= node.name %>"><i class="ti ti-grip-vertical"></i></button></td>
+                            <td>
+                                <div class="identity">
+                                    <span class="item-name"><% if (node.flag) { %><i class="flag"><%= node.flag %></i><% } %><b><%= node.name %></b><% if (type === 'virtual') { %><i class="ti ti-route" title="<%= protocol %>"></i><% } else if (type === 'cdn') { %><i class="ti ti-cloud-network" title="CDN"></i><% } else { %><img src="/img/<%= type === 'xray' ? 'xray' : 'hysteria' %>.svg" alt="<%= protocol %>" title="<%= protocol %>"><% } %><% if (!serverless && (ipProtocolCount || {})[node.ip] > 1) { %><span class="tag" title="<%= t('nodes.dualProtocol') %>">dual</span><% } %></span>
+                                    <% if (serverless) { %>
+                                    <span class="copy"><code><%= address %></code></span>
+                                    <% } else { %>
+                                    <button type="button" class="copy" data-copy="<%= node.ip %>" title="<%= t('common.copy') %>"><code><%= node.ip %></code><i class="ti ti-copy"></i></button>
+                                    <% } %>
+                                    <% if (node.comment) { %><small title="<%= node.comment %>"><%= node.comment %></small><% } %>
+                                </div>
+                            </td>
+                            <td class="detail">
+                                <b><%= protocol %><% if (type === 'xray' && node.xrayVersion) { %> <span title="<%= t('nodes.xrayVersion') %>"><%= node.xrayVersion %></span><% } %></b>
+                                <% if (meta.badges.length) { %><small title="<%= meta.badges.map(badge => badge.title).join(' · ') %>"><%= meta.badges.map(badge => badge.label).join(' · ') %></small><% } %>
+                            </td>
+                            <td class="wide ports">
+                                <% if (ports.length) { %><code><%= ports.join(', ') %></code><% } else { %>—<% } %>
+                                <% if (!serverless && node.portRange) { %><small>hop <%= node.portRange %></small><% } %>
+                                <% if (meta.displayDomain) { %><small title="<%= meta.displayDomain %>"><%= meta.displayDomain %></small><% } %>
+                                <% if (cascade) { %><small><a class="link" href="/panel/network" data-open-network title="<%= t('nodes.cascadeRole') %>"><%= cascade.toUpperCase() %> ↗</a></small><% } %>
+                            </td>
+                            <td class="wide">
+                                <% if (node.groups && node.groups.length) { %>
+                                <span title="<%= node.groups.map(group => group.name).join(', ') %>"><%= node.groups.slice(0, 2).map(group => group.name).join(', ') %><% if (node.groups.length > 2) { %> +<%= node.groups.length - 2 %><% } %></span>
+                                <% } else { %><span class="limit"><%= t('common.all') %></span><% } %>
+                            </td>
+                            <td>
+                                <span data-cell="status">
+                                    <% if (serverless) { %>
+                                    <span class="state off"><%= protocol %></span>
+                                    <% } else { %>
+                                    <span class="state <%= node.status %>"><%= statusText[node.status] || node.status %></span>
+                                    <% } %>
+                                    <span class="node-flags">
+                                        <small data-off-badge <%= node.active ? 'hidden' : '' %>><%= t('nodes.off') %></small>
+                                        <% if (reachabilityOf(node) === 'cascade') { %><small class="good" title="<%= t('nodes.viaCascadeHint') %>"><%= t('nodes.viaCascade') %></small><% } %>
+                                        <% if (type === 'xray') { %><small class="detail" title="<%= t('nodes.agentStatus') %>"><%= t('nodes.agentShort') %>: <%= t('nodes.agent_' + (node.agentStatus || 'unknown')).toLowerCase() %></small><% } %>
+                                        <% if (node.xrayStandby) { %><small title="<%= t('nodes.xrayStandbyHint') %>"><%= t('nodes.xrayStandby') %></small><% } %>
+                                        <% if (guard && (guard.status === 'dead' || guard.status === 'no_candidate')) { %>
+                                        <small class="bad" title="<%= t(guard.status === 'dead' ? 'nodes.realityGuardStatusDead' : 'nodes.realityGuardStatusNoCandidate') %><%= guard.lastError ? ': ' + guard.lastError : '' %>"><i class="ti ti-alert-triangle"></i> <%= t('nodes.realityGuardBadge') %></small>
+                                        <% } else if (guard && guard.warning) { %>
+                                        <small class="warn" title="<%= t('nodes.realityGuardWarningTitle') %>: <%= t('nodes.realityGuardWarningNoH2') %>"><i class="ti ti-alert-circle"></i> <%= t('nodes.realityGuardWarningBadge') %></small>
+                                        <% } %>
+                                        <% if (probe) { %><small class="<%= probe.failing > 0 ? 'bad' : 'good' %>" title="<%= t('probes.badgeTitle') %>"><i class="ti ti-radar"></i> <%= probe.checks - probe.failing %>/<%= probe.checks %></small><% } %>
+                                    </span>
                                 </span>
-                                <% }); %>
-                            </div>
-                            <% } %>
-                            <% if (nodeMeta.displayDomain) { %>
-                            <small class="node-domain-line"><i class="ti ti-world"></i> <%= nodeMeta.displayDomain %></small>
-                            <% } %>
-                        </div>
-                        <div class="mobile-node-state">
-                            <% if (node.type === 'virtual') { %>
-                            <span class="badge badge-secondary" data-node-status-badge data-node-id="<%= node._id %>" data-node-virtual-status="true" title="<%= t('nodes.virtualNoStatus') %>">virtual</span>
-                            <% } else if (node.type === 'cdn') { %>
-                            <span class="badge badge-secondary" data-node-status-badge data-node-id="<%= node._id %>" data-node-virtual-status="true">cdn</span>
-                            <% } else { %>
-                            <span class="badge badge-<%= node.status === 'online' ? 'success' : (node.status === 'error' ? 'danger' : 'warning') %>" data-node-status-badge data-node-id="<%= node._id %>">
-                                <%= node.status %>
-                            </span>
-                            <% } %>
-                            <% if (reachabilityOf(node) === 'cascade') { %>
-                            <span class="badge badge-success" title="<%= t('nodes.viaCascadeHint') %>"><%= t('nodes.viaCascade') %></span>
-                            <% } %>
-                            <% if (!node.active) { %>
-                            <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>"><%= t('nodes.off') %></span>
-                            <% } else { %>
-                            <span class="badge badge-secondary node-active-off-badge" data-node-active-off-badge data-node-id="<%= node._id %>" style="display:none"><%= t('nodes.off') %></span>
-                            <% } %>
-                        </div>
-                    </div>
+                            </td>
+                            <td class="number"><% if (serverless) { %>—<% } else { %><span class="<%= node.maxOnlineUsers && node.onlineUsers >= node.maxOnlineUsers ? 'error' : '' %>"><%= node.onlineUsers || 0 %></span><% if (node.maxOnlineUsers) { %><span class="limit"> / <%= node.maxOnlineUsers %></span><% } %><% } %></td>
+                            <td class="detail center">
+                                <span data-cell="active">
+                                    <button type="button" role="switch" class="power" aria-checked="<%= !!node.active %>" data-toggle-active="<%= node._id %>"
+                                            title="<%= node.active ? t('nodes.disableActiveTitle') : t('nodes.enableActiveTitle') %>"
+                                            aria-label="<%= t('nodes.activeColumn') %>: <%= node.name %>"></button>
+                                </span>
+                            </td>
+                            <td class="action-cell">
+                                <span class="row-tools">
+                                    <% if (!serverless) { %><button type="button" class="ib" data-restart="<%= node._id %>" <%= canRestart ? '' : 'disabled' %> title="<%= t('nodes.restart') %>. <%= t('nodes.restartHint') %>" aria-label="<%= t('nodes.restart') %>: <%= node.name %>"><i class="ti ti-refresh"></i></button><% } %>
+                                    <a class="ib" href="/panel/nodes/<%= node._id %>" title="<%= t('common.edit') %>" aria-label="<%= t('common.edit') %>: <%= node.name %>"><i class="ti ti-pencil"></i></a>
+                                    <% if (!serverless) { %>
+                                    <% if (hasSsh) { %><a class="ib" href="/panel/nodes/<%= node._id %>/terminal" title="<%= t('nodes.terminal') %>" aria-label="<%= t('nodes.terminal') %>: <%= node.name %>"><i class="ti ti-terminal-2"></i></a>
+                                    <% } else { %><button type="button" class="ib" disabled title="<%= t('nodes.sshNotConfigured') %>" aria-label="<%= t('nodes.sshNotConfigured') %>"><i class="ti ti-terminal-2"></i></button><% } %>
+                                    <% } %>
+                                    <%- include('partials/nodes/more-menu', { node }) %>
+                                </span>
+                            </td>
+                            <td class="go">
+                                <i class="ti ti-chevron-right"></i>
+                                <span data-cell="cpu" hidden>—</span><span data-cell="ram" hidden>—</span><span data-cell="disk" hidden>—</span><span data-cell="speed" hidden>—</span><span data-cell="rate" hidden></span><span data-cpu-warning hidden></span>
+                                <template class="inspect-tpl"><%- include('partials/nodes/inspect', { node, meta, dashboard: false }) %></template>
+                            </td>
+                        </tr>
+                    <% }) %>
+                    </tbody>
+                </table>
+            </div>
+            <% if (nodes.length) { %>
+            <div class="empty" data-empty hidden><%= t('dashboard.noMatches') %><button type="button" data-reset><%= t('dashboard.resetFilters') %></button></div>
+            <% } else { %>
+            <div class="empty"><%= t('nodes.noNodes') %><a href="/panel/nodes/add"><%= t('nodes.addFirstNode') %></a></div>
+            <% } %>
+        </section>
+    </div><!-- /viewList -->
 
-                    <% if (node.comment) { %>
-                    <div class="node-comment node-comment-mobile" title="<%= node.comment %>">
-                        <i class="ti ti-message-circle"></i> <%= node.comment %>
-                    </div>
-                    <% } %>
-
-                    <div class="mobile-node-stats">
-                        <div class="mobile-stat-item">
-                            <span class="mobile-stat-label"><%= t('common.online') %></span>
-                            <span class="mobile-stat-value"><%= node.onlineUsers || 0 %><% if (node.maxOnlineUsers) { %>/<%= node.maxOnlineUsers %><% } %></span>
-                        </div>
-                        <div class="mobile-stat-item">
-                            <span class="mobile-stat-label"><%= t('common.ports') %></span>
-                            <span class="mobile-stat-value"><%= node.type === 'virtual' ? ((node.virtual && node.virtual.strategy) || 'leastLoad') : (node.type === 'cdn' ? (node.cdn?.port || 443) : node.port) %></span>
-                        </div>
-                        <div class="mobile-stat-item mobile-stat-toggle">
-                            <span class="mobile-stat-label"><%= t('nodes.activeColumn') %></span>
-                            <label class="toggle-switch node-active-toggle" title="<%= node.active ? t('nodes.disableActiveTitle') : t('nodes.enableActiveTitle') %>">
-                                <input type="checkbox"
-                                       data-node-active-input
-                                       data-node-id="<%= node._id %>"
-                                       data-node-name="<%= node.name %>"
-                                       aria-label="<%= node.active ? t('nodes.disableActiveAria') : t('nodes.enableActiveAria') %>: <%= node.name %>"
-                                       <%= node.active ? 'checked' : '' %>
-                                       onchange="toggleNodeActive('<%= node._id %>', this.checked)">
-                                <span class="toggle-slider"></span>
-                            </label>
-                        </div>
-                    </div>
-                    
-                    <div class="mobile-node-actions">
-                        <% if (node.type !== 'virtual' && node.type !== 'cdn') { %>
-                        <a href="/panel/nodes/<%= node._id %>/terminal" class="btn btn-sm" title="<%= t('nodes.terminal') %>" aria-label="<%= t('nodes.terminal') %>" <%= !node.ssh?.password && !node.ssh?.privateKey ? 'style="pointer-events:none;opacity:0.5"' : '' %>><i class="ti ti-terminal-2"></i></a>
-                        <% } %>
-                        <a href="/panel/nodes/<%= node._id %>" class="btn btn-sm" title="<%= t('common.edit') %>" aria-label="<%= t('common.edit') %>"><i class="ti ti-pencil"></i></a>
-                        <%- include('partials/nodes/more-menu', { node: node, moreToggleClass: 'btn btn-sm' }) %>
-                        <button class="btn btn-sm btn-danger" onclick="deleteNode('<%= node._id %>')" title="<%= t('common.delete') %>" aria-label="<%= t('common.delete') %>"><i class="ti ti-trash"></i></button>
-                    </div>
-                </div>
-            <% }); %>
-        </div>
-    </div>
+    <%- include('partials/inspect-dialog') %>
 </div>
-</div><!-- /viewList -->
 
 <!-- Network Map View (hidden by default, loaded on demand) -->
 <div id="viewNetwork" style="display:none">
@@ -744,610 +523,27 @@ function nodeMetaFor(node) {
 
 <div id="toast" class="toast"></div>
 
-<style>
-.node-name-cell {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.node-flag {
-    font-size: 20px;
-}
-.node-comment {
-    display: inline-block;
-    max-width: 360px;
-    color: var(--text-muted);
-    font-size: 11px;
-    line-height: 1.35;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    vertical-align: middle;
-}
-.node-comment .ti {
-    font-size: 12px;
-    opacity: 0.7;
-    vertical-align: -1px;
-}
-.node-comment-mobile {
-    display: block;
-    margin: 4px 0 6px;
-    max-width: 100%;
-    white-space: normal;
-    word-break: break-word;
-}
-.btn-icon-danger:hover {
-    background: var(--danger-bg);
-    border-color: var(--danger);
-}
-.badge-xray {
-    display: inline-block;
-    background: #7c3aed20;
-    border: 1px solid #7c3aed;
-    color: #a78bfa;
-    border-radius: 4px;
-    padding: 1px 6px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    margin-left: 4px;
-    vertical-align: middle;
-}
-.node-info-cell {
-    white-space: nowrap;
-}
-.node-active-col {
-    width: 84px;
-    text-align: center;
-}
-.node-active-toggle input:disabled + .toggle-slider {
-    opacity: 0.6;
-    cursor: wait;
-}
-.mobile-node-state {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-.mobile-stat-toggle {
-    align-items: center;
-}
-.node-info-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 2px 6px;
-    font-size: 11px;
-    color: var(--text-muted);
-    margin: 1px 2px 1px 0;
-}
-.badge-agent-online {
-    border-color: var(--success, #22c55e);
-    color: var(--success, #22c55e);
-    background: rgba(34,197,94,0.08);
-}
-.badge-agent-offline {
-    border-color: var(--danger, #ef4444);
-    color: var(--danger, #ef4444);
-    background: rgba(239,68,68,0.08);
-}
-.badge-agent-unknown {
-    border-color: var(--warning, #f59e0b);
-    color: var(--warning, #f59e0b);
-    background: rgba(245,158,11,0.08);
-}
-/* View tabs — matches .settings-tabs / .filters-bar glass pill */
-.view-tabs {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 6px;
-    background: var(--glass-bg-strong);
-    border: 1px solid var(--glass-border);
-    border-radius: 999px;
-    box-shadow: var(--glass-shadow);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-}
-.view-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 18px;
-    border: none;
-    background: transparent;
-    color: var(--text-secondary, #94a3b8);
-    font-size: 13.5px;
-    font-weight: 500;
-    font-family: inherit;
-    border-radius: 999px;
-    cursor: pointer;
-    transition: color .2s ease, background .2s ease, transform .15s ease;
-    white-space: nowrap;
-}
-.view-tab:hover {
-    color: var(--text-primary, #e2e8f0);
-    background: rgba(255, 255, 255, 0.05);
-}
-.view-tab.active {
-    background: linear-gradient(135deg, var(--accent, #6366f1) 0%, var(--accent-gradient-end, #7c3aed) 100%);
-    color: #fff;
-    box-shadow: 0 6px 20px rgba(99, 102, 241, 0.35),
-                0 1px 0 rgba(255, 255, 255, 0.18) inset,
-                0 -1px 0 rgba(0, 0, 0, 0.25) inset;
-}
-.tab-badge {
-    background: rgba(255,255,255,0.15);
-    padding: 1px 7px;
-    border-radius: 10px;
-    font-size: 11px;
-}
-.view-tab.active .tab-badge {
-    background: rgba(255,255,255,0.25);
-}
-/* Cascade role badge in node table */
-.badge-cascade {
-    display: inline-block;
-    border-radius: 4px;
-    padding: 1px 6px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    margin-left: 4px;
-    vertical-align: middle;
-}
-.badge-cascade.portal { background: #6366f120; border: 1px solid #6366f1; color: #818cf8; }
-.badge-cascade.bridge { background: #f59e0b20; border: 1px solid #f59e0b; color: #fbbf24; }
-.badge-cascade.relay  { background: #8b5cf620; border: 1px solid #8b5cf6; color: #a78bfa; }
-/* Drag-and-drop ghost row */
-.sortable-ghost { opacity: 0.4; background: var(--accent, #6366f1) !important; }
-.drag-handle { cursor: grab; user-select: none; white-space: nowrap; vertical-align: middle; }
-.drag-handle:active { cursor: grabbing; }
-.ranking-num { font-size: 11px; color: var(--text-muted); margin-right: 2px; }
-</style>
-
-<script>
-const i18n = {
-    confirmDelete: <%- JSON.stringify(t("nodes.confirmDelete")) %>,
-    deleteError: <%- JSON.stringify(t("nodes.deleteError")) %>,
-    restart: <%- JSON.stringify(t("nodes.restart")) %>,
-    restartSuccess: <%- JSON.stringify(t("nodes.restartSuccess")) %>,
-    restartFailed: <%- JSON.stringify(t("nodes.restartFailed")) %>,
-    total: <%- JSON.stringify(t("common.total")) %>,
-    reorderSaved: <%- JSON.stringify(t("nodes.reorderSaved")) %>,
-    reorderFailed: <%- JSON.stringify(t("nodes.reorderFailed")) %>,
-    lbHint: <%- JSON.stringify(t("nodes.lbDragHint")) %>,
-    nodeEnabled: <%- JSON.stringify(t("nodes.activeEnabled")) %>,
-    nodeDisabled: <%- JSON.stringify(t("nodes.activeDisabled")) %>,
-    nodeActiveError: <%- JSON.stringify(t("nodes.activeToggleError")) %>,
-    nodeActiveNetworkError: <%- JSON.stringify(t("nodes.activeToggleNetworkError")) %>,
-    nodeActiveWarning: <%- JSON.stringify(t("nodes.activeToggleWarning")) %>,
-    nodeEnableTitle: <%- JSON.stringify(t("nodes.enableActiveTitle")) %>,
-    nodeDisableTitle: <%- JSON.stringify(t("nodes.disableActiveTitle")) %>,
-    nodeEnableAria: <%- JSON.stringify(t("nodes.enableActiveAria")) %>,
-    nodeDisableAria: <%- JSON.stringify(t("nodes.disableActiveAria")) %>
-};
-
-function applyFilters() {
-    const status = document.getElementById('filterStatus').value;
-    const group = document.getElementById('filterGroup').value;
-    
-    let visibleCount = 0;
-    
-    // Filter desktop table rows
-    document.querySelectorAll('.node-row').forEach(row => {
-        const rowStatus = row.dataset.status;
-        const rowGroups = row.dataset.groups || '';
-        
-        let show = true;
-        if (status && rowStatus !== status) show = false;
-        if (group && !rowGroups.includes(group)) show = false;
-        
-        row.style.display = show ? '' : 'none';
-        if (show) visibleCount++;
-    });
-    
-    // Filter mobile cards
-    document.querySelectorAll('.node-row-mobile').forEach(card => {
-        const cardStatus = card.dataset.status;
-        const cardGroups = card.dataset.groups || '';
-        
-        let show = true;
-        if (status && cardStatus !== status) show = false;
-        if (group && !cardGroups.includes(group)) show = false;
-        
-        card.style.display = show ? '' : 'none';
-    });
-    
-    // Update counter
-    document.getElementById('resultsCount').textContent = i18n.total + ': ' + visibleCount;
-}
-
-// Map status strings to sort order (online first, then error, then offline)
-function statusSortOrder(s) {
-    return s === 'online' ? 0 : s === 'error' ? 1 : 2;
-}
-
-function statusBadgeVariant(status) {
-    return status === 'online' ? 'success' : (status === 'error' ? 'danger' : 'warning');
-}
-
-function sortNodesTable() {
-    const key = document.getElementById('sortNodes').value;
-
-    const comparators = {
-        ranking: (a, b) => (parseFloat(a.dataset.ranking) || 1) - (parseFloat(b.dataset.ranking) || 1),
-        name:    (a, b) => (a.dataset.name || '').localeCompare(b.dataset.name || ''),
-        online:  (a, b) => (parseInt(b.dataset.online) || 0) - (parseInt(a.dataset.online) || 0),
-        status:  (a, b) => statusSortOrder(a.dataset.status) - statusSortOrder(b.dataset.status),
-    };
-    const cmp = comparators[key] || comparators.ranking;
-
-    // Sort desktop table rows using a DocumentFragment for a single reflow
-    const tbody = document.querySelector('#nodesTable tbody');
-    if (tbody) {
-        const rows = Array.from(tbody.querySelectorAll('.node-row'));
-        rows.sort(cmp);
-        const frag = document.createDocumentFragment();
-        rows.forEach(r => frag.appendChild(r));
-        tbody.appendChild(frag);
-    }
-
-    // Mirror sort for mobile cards
-    const mobileList = document.querySelector('.mobile-nodes-list');
-    if (mobileList) {
-        const cards = Array.from(mobileList.querySelectorAll('.node-row-mobile'));
-        cards.sort(cmp);
-        const frag = document.createDocumentFragment();
-        cards.forEach(c => frag.appendChild(c));
-        mobileList.appendChild(frag);
-    }
-
-    // Disable drag-and-drop when not sorting by priority — positions would conflict
-    if (window._nodesSortable) {
-        window._nodesSortable.option('disabled', key !== 'ranking');
-        document.querySelectorAll('.drag-handle').forEach(h => {
-            h.style.opacity = key === 'ranking' ? '' : '0.3';
-            h.style.cursor = key === 'ranking' ? 'grab' : 'default';
-        });
-    }
-}
-
-function setNodeStatusUi(nodeId, status, nodeType) {
-    if (!status) return;
-
-    document.querySelectorAll(`[data-id="${nodeId}"]`).forEach(row => {
-        row.dataset.status = status;
-        if (nodeType) row.dataset.type = nodeType;
-    });
-
-    if (nodeType === 'virtual' || nodeType === 'cdn') return;
-
-    document.querySelectorAll(`[data-node-status-badge][data-node-id="${nodeId}"]`).forEach(badge => {
-        if (badge.dataset.nodeVirtualStatus === 'true') return;
-        badge.className = `badge badge-${statusBadgeVariant(status)}`;
-        badge.textContent = status;
-    });
-}
-
-function setNodeActiveUi(nodeId, active, status, nodeType) {
-    document.querySelectorAll(`[data-id="${nodeId}"]`).forEach(row => {
-        row.dataset.active = String(active);
-        if (nodeType) row.dataset.type = nodeType;
-    });
-
-    document.querySelectorAll(`[data-node-active-input][data-node-id="${nodeId}"]`).forEach(input => {
-        input.checked = active;
-        input.setAttribute('aria-label', `${active ? i18n.nodeDisableAria : i18n.nodeEnableAria}${input.dataset.nodeName ? ': ' + input.dataset.nodeName : ''}`);
-
-        const label = input.closest('.toggle-switch');
-        if (label) {
-            label.title = active ? i18n.nodeDisableTitle : i18n.nodeEnableTitle;
-        }
-    });
-
-    document.querySelectorAll(`[data-node-active-off-badge][data-node-id="${nodeId}"]`).forEach(badge => {
-        badge.style.display = active ? 'none' : '';
-    });
-
-    setNodeStatusUi(nodeId, status, nodeType);
-}
-
-function setNodeActiveInputsDisabled(nodeId, disabled) {
-    document.querySelectorAll(`[data-node-active-input][data-node-id="${nodeId}"]`).forEach(input => {
-        input.disabled = disabled;
-    });
-}
-
-async function toggleNodeActive(nodeId, active) {
-    const previousActive = !active;
-    let serverFailureApplied = false;
-
-    setNodeActiveUi(nodeId, active);
-    setNodeActiveInputsDisabled(nodeId, true);
-
-    try {
-        const res = await fetch(`/api/nodes/${nodeId}/${active ? 'enable' : 'disable'}`, {
-            method: 'POST',
-            credentials: 'include'
-        }).catch(() => { throw new Error(i18n.nodeActiveNetworkError); });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-            if (data.node && typeof data.node.active === 'boolean') {
-                setNodeActiveUi(nodeId, data.node.active, data.node.status, data.node.type);
-                serverFailureApplied = true;
-            }
-            throw new Error(data.error || i18n.nodeActiveError);
-        }
-
-        const finalActive = data.node && typeof data.node.active === 'boolean' ? data.node.active : active;
-        setNodeActiveUi(nodeId, finalActive, data.node && data.node.status, data.node && data.node.type);
-        if (data.warning) {
-            showToast(i18n.nodeActiveWarning.replace('{error}', data.warning), 'warning', 8000);
-        } else {
-            showToast(finalActive ? i18n.nodeEnabled : i18n.nodeDisabled);
-        }
-    } catch (error) {
-        if (!serverFailureApplied) {
-            setNodeActiveUi(nodeId, previousActive);
-        }
-        showToast(error.message || i18n.nodeActiveError, 'error', 8000);
-    } finally {
-        setNodeActiveInputsDisabled(nodeId, false);
-    }
-}
-
-// The menu is moved to <body> while open: .card sets overflow:hidden and a
-// backdrop-filter, which both clips the popup and makes the card — not the
-// viewport — the containing block for position:fixed children.
-function closeAllNodeMore() {
-    document.querySelectorAll('.node-more-menu[data-node-more-open]').forEach((menu) => {
-        menu.removeAttribute('data-node-more-open');
-        menu.hidden = true;
-        menu.style.left = '';
-        menu.style.top = '';
-
-        const owner = menu.nodeMoreOwner;
-        if (!owner) return;
-        owner.classList.remove('is-open');
-        const toggle = owner.querySelector('[data-node-more-toggle]');
-        if (toggle) toggle.setAttribute('aria-expanded', 'false');
-        owner.appendChild(menu);
-    });
-}
-
-function placeNodeMoreMenu(toggle, menu) {
-    const rect = toggle.getBoundingClientRect();
-    const width = menu.offsetWidth || 240;
-    const height = menu.offsetHeight || 0;
-    const maxLeft = Math.max(8, window.innerWidth - width - 8);
-    menu.style.left = Math.min(Math.max(8, rect.right - width), maxLeft) + 'px';
-
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const openUpwards = spaceBelow < height + 12 && rect.top > spaceBelow;
-    menu.style.top = (openUpwards ? Math.max(8, rect.top - height - 6) : rect.bottom + 6) + 'px';
-}
-
-function openNodeMore(toggle) {
-    const owner = toggle.closest('.node-more');
-    const menu = owner && owner.querySelector('.node-more-menu');
-    if (!menu) return;
-
-    menu.nodeMoreOwner = owner;
-    owner.classList.add('is-open');
-    toggle.setAttribute('aria-expanded', 'true');
-
-    document.body.appendChild(menu);
-    menu.hidden = false;
-    menu.setAttribute('data-node-more-open', '');
-    placeNodeMoreMenu(toggle, menu);
-}
-
-document.addEventListener('click', (event) => {
-    const toggle = event.target.closest('[data-node-more-toggle]');
-    if (toggle) {
-        event.preventDefault();
-        event.stopPropagation();
-        const wasOpen = toggle.getAttribute('aria-expanded') === 'true';
-        closeAllNodeMore();
-        if (!wasOpen) openNodeMore(toggle);
-        return;
-    }
-    if (!event.target.closest('.node-more-menu')) closeAllNodeMore();
-});
-
-document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeAllNodeMore();
-});
-
-window.addEventListener('resize', closeAllNodeMore);
-window.addEventListener('scroll', closeAllNodeMore, true);
-
-async function restartNode(id, ev) {
-    const btn = ev && ev.currentTarget ? ev.currentTarget : null;
-    const originalHtml = btn ? btn.innerHTML : '';
-    if (btn) {
-        btn.innerHTML = '<i class="ti ti-loader-2"></i><span>' + i18n.restart + '</span>';
-        btn.disabled = true;
-    }
-
-    try {
-        const res = await fetch(`/panel/nodes/${id}/restart`, {
-            method: 'POST',
-            credentials: 'include'
-        });
-        const data = await res.json();
-
-        if (data.success) {
-            showToast(i18n.restartSuccess);
-            // The menu lives in <body> while open, so the row is resolved by
-            // node id rather than by walking up from the button.
-            setNodeStatusUi(id, 'online');
-            closeAllNodeMore();
-        } else {
-            showToast(i18n.restartFailed + ': ' + (data.error || ''), 'error');
-        }
-    } catch (e) {
-        showToast(i18n.restartFailed, 'error');
-    }
-
-    if (btn) {
-        btn.innerHTML = originalHtml;
-        btn.disabled = false;
-    }
-}
-
-async function deleteNode(id) {
-    if (!confirm(i18n.confirmDelete)) return;
-    
-    const res = await fetch(`/api/nodes/${id}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    });
-    
-    if (res.ok) {
-        location.reload();
-    } else {
-        const data = await res.json().catch(() => ({}));
-        showToast(data.error || i18n.deleteError, 'error');
-    }
-}
-
-
-// ==================== View Tabs ====================
-
-// Auto-restore network tab if navigated from node-form (set by node-form.ejs)
-const _restoreNetworkView = sessionStorage.getItem('nodesView') === 'network';
-if (_restoreNetworkView) sessionStorage.removeItem('nodesView');
-
-let networkLoaded = false;
-
-function switchNodesView(view) {
-    const viewList = document.getElementById('viewList');
-    const viewNetwork = document.getElementById('viewNetwork');
-    const tabList = document.getElementById('tabList');
-    const tabNetwork = document.getElementById('tabNetwork');
-    const listFilters = document.getElementById('listFilters');
-    const networkToolbar = document.getElementById('networkToolbar');
-    const listActions = document.getElementById('listActions');
-    const networkActions = document.getElementById('networkActions');
-
-    if (view === 'network') {
-        viewList.style.display = 'none';
-        viewNetwork.style.display = '';
-        tabList.classList.remove('active');
-        tabNetwork.classList.add('active');
-        listFilters.style.display = 'none';
-        networkToolbar.style.display = '';
-        listActions.style.display = 'none';
-        networkActions.style.display = '';
-
-        if (!networkLoaded) {
-            loadNetworkScripts();
-            networkLoaded = true;
-        } else if (window._networkResize) {
-            // Small delay to let the display:'' take effect before resize
-            setTimeout(window._networkResize, 50);
-        }
-    } else {
-        viewList.style.display = '';
-        viewNetwork.style.display = 'none';
-        tabList.classList.add('active');
-        tabNetwork.classList.remove('active');
-        listFilters.style.display = '';
-        networkToolbar.style.display = 'none';
-        listActions.style.display = '';
-        networkActions.style.display = 'none';
-    }
-}
-
-function loadNetworkScripts() {
-    const s = document.createElement('script');
-    s.type = 'module';
-    s.src = '/js/network/dist/index.js?v=<%= encodeURIComponent(appVersion) %>';
-    document.body.appendChild(s);
-}
-
-// Restore network view after page load
-if (_restoreNetworkView) {
-    switchNodesView('network');
-}
-
-// ==================== DRAG-AND-DROP REORDER ====================
-
-(function initDragAndDrop() {
-    const tbody = document.querySelector('#nodesTable tbody');
-    if (!tbody) return;
-
-    let sortableInstance = null;
-
-    // Load vendored SortableJS and initialise once ready
-    const script = document.createElement('script');
-    script.src = '/js/vendor/Sortable.min.js';
-    script.onload = function () {
-        sortableInstance = new Sortable(tbody, {
-            handle: '.drag-handle',
-            animation: 150,
-            ghostClass: 'sortable-ghost',
-            // Skip filtered-out (hidden) rows — they must not participate in drag
-            filter: function (evt, el) {
-                return el.style.display === 'none';
-            },
-            onMove: function (evt) {
-                // Prevent dropping next to a hidden row
-                if (evt.related && evt.related.style.display === 'none') return false;
-            },
-            onEnd: async function () {
-                // Only send visible rows — hidden rows keep their old ranking
-                const rows = Array.from(tbody.querySelectorAll('.node-row'))
-                    .filter(r => r.style.display !== 'none');
-                const order = rows.map((r, i) => ({
-                    id: r.dataset.id,
-                    position: i + 1,
-                }));
-
-                try {
-                    const res = await fetch('/panel/nodes/reorder', {
-                        method: 'PATCH',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ order }),
-                    });
-                    const text = await res.text();
-                    let json;
-                    try { json = JSON.parse(text); } catch { throw new Error('Not JSON: ' + text.substring(0, 120)); }
-                    if (!res.ok || !json.success) throw new Error(json.error || 'Reorder failed');
-                    rows.forEach((r, i) => {
-                        r.dataset.ranking = i + 1;
-                        const num = r.querySelector('.ranking-num');
-                        if (num) num.textContent = i + 1;
-                    });
-                    showToast(i18n.reorderSaved || 'Order saved');
-                } catch (e) {
-                    console.error('[Nodes] Reorder error:', e);
-                    showToast(e.message || i18n.reorderFailed, 'error');
-                }
-            },
-        });
-
-        // Disable drag when sort is not by priority (positions would conflict)
-        window._nodesSortable = sortableInstance;
-    };
-    document.body.appendChild(script);
-
-    <% if (loadBalancingEnabled) { %>
-    const hint = document.createElement('div');
-    hint.className = 'hint';
-    hint.style.cssText = 'padding:6px 16px 2px;font-size:12px;color:var(--text-muted)';
-    hint.innerHTML = '<i class="ti ti-info-circle"></i> ' + i18n.lbHint;
-    const tableWrapper = document.querySelector('#nodesTable')?.closest('.table-wrapper');
-    if (tableWrapper) tableWrapper.insertAdjacentElement('beforebegin', hint);
-    <% } %>
-})();
-</script>
+<script type="application/json" id="deskStrings"><%- JSON.stringify({
+    status: statusText,
+    statusRank,
+    copied: t('common.copied'),
+    copyFailed: t('users.copyError'),
+    restarted: t('nodes.restartSuccess'),
+    restartFailed: t('nodes.restartFailed'),
+    shown: t('nodes.shownCount'),
+    priority: t('nodes.sortByPriority'),
+    confirmDelete: t('nodes.confirmDelete'),
+    deleteError: t('nodes.deleteError'),
+    reorderSaved: t('nodes.reorderSaved'),
+    reorderFailed: t('nodes.reorderFailed'),
+    reorderBlocked: t('nodes.reorderBlocked'),
+    nodeEnabled: t('nodes.activeEnabled'),
+    nodeDisabled: t('nodes.activeDisabled'),
+    nodeActiveError: t('nodes.activeToggleError'),
+    nodeActiveNetworkError: t('nodes.activeToggleNetworkError'),
+    nodeActiveWarning: t('nodes.activeToggleWarning'),
+    nodeEnableTitle: t('nodes.enableActiveTitle'),
+    nodeDisableTitle: t('nodes.disableActiveTitle'),
+}).replace(/</g, '\\u003c') %></script>
+<script defer src="/js/workbench.js?v=<%= appVersion %>"></script>
+<script defer src="/js/nodes.js?v=<%= appVersion %>" data-network="/js/network/dist/index.js?v=<%= encodeURIComponent(appVersion) %>"></script>

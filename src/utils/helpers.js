@@ -143,7 +143,13 @@ async function invalidateUsersBulkCache(users) {
     await cache.invalidateDashboardCounts();
 }
 
+// Literal user input inside a MongoDB regex.
+function escapeRegex(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 module.exports = {
+    escapeRegex,
     getSettings,
     invalidateSettingsCache,
     getNodesByGroups,

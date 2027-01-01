@@ -11,6 +11,8 @@ const { createReadStream } = require('fs');
 const readline = require('readline');
 
 const HyNode = require('../../models/hyNodeModel');
+const HyUser = require('../../models/hyUserModel');
+const { escapeRegex } = require('../../utils/helpers');
 const Settings = require('../../models/settingsModel');
 const cache = require('../../services/cacheService');
 const backupService = require('../../services/backupService');
@@ -122,6 +124,48 @@ router.get('/system-stats', async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// GET /panel/quick-search - Ctrl+K lookup; returns only what a link needs
+router.get('/quick-search', async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim().slice(0, 100);
+        if (!q) return res.json({ items: [] });
+
+        const regex = new RegExp(escapeRegex(q), 'i');
+        const [nodes, users] = await Promise.all([
+            HyNode.find({ $or: [{ name: regex }, { domain: regex }, { ip: regex }] })
+                .select('name flag domain ip')
+                .sort({ rankingCoefficient: 1, name: 1 })
+                .limit(6)
+                .lean(),
+            HyUser.find({ isProbe: { $ne: true }, $or: [{ userId: regex }, { username: regex }, { comment: regex }] })
+                .select('userId username')
+                .sort({ createdAt: -1 })
+                .limit(8)
+                .lean(),
+        ]);
+
+        res.json({
+            items: [
+                ...nodes.map(node => ({
+                    kind: 'node',
+                    label: [node.flag, node.name].filter(Boolean).join(' '),
+                    hint: node.domain || node.ip || '',
+                    url: `/panel/nodes?open=${node._id}`,
+                })),
+                ...users.map(user => ({
+                    kind: 'user',
+                    label: user.username || user.userId,
+                    hint: user.username ? user.userId : '',
+                    url: `/panel/users/${encodeURIComponent(user.userId)}`,
+                })),
+            ],
+        });
+    } catch (error) {
+        logger.error(`[Panel] Quick search error: ${error.message}`);
+        res.status(500).json({ items: [] });
     }
 });
 

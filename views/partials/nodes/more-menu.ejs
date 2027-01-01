@@ -1,32 +1,21 @@
 <%
-    const toggleClass = typeof moreToggleClass === 'string' ? moreToggleClass : 'btn-icon';
-    const hasSsh = !!(node.ssh?.password || node.ssh?.privateKey);
     const serverless = node.type === 'virtual' || node.type === 'cdn';
-    const canRestart = !serverless && (hasSsh || (node.type === 'xray' && node.xray?.agentToken));
-    const showRestart = !serverless;
     const showPair = !serverless && (ipProtocolCount || {})[node.ip] < 2;
 %>
 <div class="node-more">
     <button type="button"
-            class="<%= toggleClass %> node-more-toggle"
+            class="ib node-more-toggle"
             data-node-more-toggle
             title="<%= t('nodes.moreActions') %>"
-            aria-label="<%= t('nodes.moreActions') %>"
+            aria-label="<%= t('nodes.moreActions') %>: <%= node.name %>"
             aria-haspopup="menu"
             aria-expanded="false">
-        <i class="ti ti-dots-vertical"></i>
+        <i class="ti ti-dots"></i>
     </button>
     <div class="node-more-menu" role="menu" hidden>
-        <% if (showRestart) { %>
-        <button type="button"
-                class="node-more-item"
-                role="menuitem"
-                onclick="restartNode('<%= node._id %>', event)"
-                <%= canRestart ? '' : 'disabled' %>
-                title="<%= t('nodes.restartHint') %>">
-            <i class="ti ti-refresh"></i>
-            <span><%= t('nodes.restart') %></span>
-        </button>
+        <% if (!serverless) { %>
+        <a class="node-more-item" role="menuitem" href="/panel/nodes/<%= node._id %>/cron"><i class="ti ti-clock"></i><span>Cron</span></a>
+        <a class="node-more-item" role="menuitem" href="/panel/nodes/<%= node._id %>/outbounds"><i class="ti ti-route"></i><span>Outbounds</span></a>
         <% } %>
         <a class="node-more-item" role="menuitem" href="/panel/nodes/add?cloneConfig=<%= node._id %>"
            title="<%= t('nodes.cloneNodeHint') %>">
@@ -39,5 +28,9 @@
             <span><%= t('nodes.addPairedProtocol') %></span>
         </a>
         <% } %>
+        <button type="button" class="node-more-item danger" role="menuitem" data-delete="<%= node._id %>">
+            <i class="ti ti-trash"></i>
+            <span><%= t('common.delete') %></span>
+        </button>
     </div>
 </div>

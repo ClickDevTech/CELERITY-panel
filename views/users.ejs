@@ -1,479 +1,182 @@
-<div class="page-header sticky-header">
-    <div class="page-header-left">
-        <span class="results-count"><%= t('common.total') %>: <%= pagination.total %></span>
-        <button type="button" id="bulkDeleteBtn" class="btn btn-danger bulk-delete-btn" hidden>
-            <i class="ti ti-trash"></i>
-            <%= t('users.deleteSelected') %> (<span id="bulkDeleteCount">0</span>)
-        </button>
-    </div>
-    <div class="page-header-center">
-        <div class="filters-bar">
-            <div class="search-box">
-                <span class="search-icon"><i class="ti ti-search"></i></span>
-                <input type="text" id="searchUser" placeholder="<%= t('users.searchPlaceholder') %>" 
-                       value="<%= query.search || '' %>" autocomplete="off">
-                <kbd class="search-hint">/</kbd>
-            </div>
-            <select id="filterEnabled" class="filter-select">
+<%
+const now = Date.now();
+const sortField = String(query.sortBy || 'createdAt');
+const sortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc';
+const pageUrl = changes => {
+    const params = new URLSearchParams();
+    Object.entries({ ...query, ...changes }).forEach(([key, value]) => { if (typeof value !== 'object' && value) params.set(key, value); });
+    return '/panel/users?' + params.toString();
+};
+const sortUrl = field => pageUrl({ sortBy: field, sortOrder: sortField === field && sortOrder === 'desc' ? 'asc' : 'desc', page: '' });
+const sortHead = (field, label, cls) => `<th class="${cls || ''}"${sortField === field ? ` aria-sort="${sortOrder === 'asc' ? 'ascending' : 'descending'}"` : ''}><a href="${sortUrl(field).replace(/&/g, '&amp;')}">${label}<i class="ti ti-${sortField === field ? (sortOrder === 'asc' ? 'chevron-up' : 'chevron-down') : 'arrows-sort'}"></i></a></th>`;
+const filtered = !!(query.search || query.enabled || query.group || query.expired);
+const statusFilter = query.expired ? 'expired' : query.enabled === 'true' ? 'true' : query.enabled === 'false' ? 'false' : '';
+const size = (bytes, decimals) => formatTraffic(bytes, { decimals });
+const date = value => new Date(value).toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' });
+const firstShown = users.length ? (pagination.page - 1) * pagination.limit + 1 : 0;
+%>
+<div class="desk users">
+    <header class="tools">
+        <button type="button" class="ib" data-fold title="<%= t('shell.foldMenu') %>" aria-label="<%= t('shell.foldMenu') %>"><i class="ti ti-layout-sidebar"></i></button>
+        <h1><%= t('users.title') %></h1>
+        <button type="button" class="find" data-find><i class="ti ti-search"></i><span><%= t('shell.quickSearch') %></span><kbd>Ctrl K</kbd></button>
+        <a href="/panel/users/add" class="primary" aria-label="<%= t('dashboard.addUser') %>"><i class="ti ti-plus"></i><%= t('dashboard.addUser') %></a>
+    </header>
+
+    <section class="surface listing">
+        <header>
+            <select id="filterEnabled" aria-label="<%= t('common.status') %>">
                 <option value=""><%= t('users.allStatuses') %></option>
-                <option value="true" <%= query.enabled === 'true' ? 'selected' : '' %>><%= t('users.activeFilter') %></option>
-                <option value="false" <%= query.enabled === 'false' ? 'selected' : '' %>><%= t('users.inactiveFilter') %></option>
+                <option value="true" <%= statusFilter === 'true' ? 'selected' : '' %>><%= t('users.activeFilter') %></option>
+                <option value="false" <%= statusFilter === 'false' ? 'selected' : '' %>><%= t('users.inactiveFilter') %></option>
+                <option value="expired" <%= statusFilter === 'expired' ? 'selected' : '' %>><%= t('users.expiredFilter') %></option>
             </select>
-            <select id="filterGroup" class="filter-select">
+            <select id="filterGroup" aria-label="<%= t('users.groups') %>">
                 <option value=""><%= t('users.allGroups') %></option>
-                <% if (groups) { groups.forEach(group => { %>
+                <% (groups || []).forEach(group => { %>
                 <option value="<%= group._id %>" <%= query.group === group._id.toString() ? 'selected' : '' %>><%= group.name %></option>
-                <% }); } %>
+                <% }) %>
             </select>
-        </div>
-    </div>
-    <div class="page-header-right">
-        <a href="/panel/users/add" class="btn btn-primary page-fab-mobile" aria-label="<%= t('common.create') %>">
-            <i class="ti ti-user-plus"></i> <span class="fab-label"><%= t('common.create') %></span>
-        </a>
-    </div>
-</div>
-
-<div class="card users-table-card">
-    <div class="table-wrapper">
-        <table class="table" id="usersTable">
-            <thead>
-                <tr>
-                    <th class="th-select user-select-cell">
-                        <input type="checkbox" id="selectAllVisibleUsers" class="user-select-checkbox" aria-label="<%= t('users.selectVisible') %>">
-                    </th>
-                    <th class="th-user sortable" onclick="sortBy('userId')" style="cursor: pointer;">
-                        <%= t('users.user') %> <%- getSortIcon('userId') %>
-                    </th>
-                    <th class="th-status"><%= t('common.status') %></th>
-                    <th class="th-groups"><%= t('users.groups') %></th>
-                    <th class="th-traffic sortable" onclick="sortBy('traffic')" style="cursor: pointer;">
-                        <%= t('users.traffic') %> <%- getSortIcon('traffic') %>
-                    </th>
-                    <th class="th-actions"><%= t('common.actions') %></th>
-                </tr>
-            </thead>
-            <tbody>
-                <% if (users.length === 0) { %>
-                <tr>
-                    <td colspan="6" class="empty-cell">
-                        <div class="empty-state">
-                            <span class="empty-icon"><i class="ti ti-users"></i></span>
-                            <p><%= t('users.noUsers') %></p>
-                            <a href="/panel/users/add" class="btn btn-primary btn-sm"><%= t('users.createFirst') %></a>
-                        </div>
-                    </td>
-                </tr>
-                <% } %>
+            <span class="filter-count"><%= t('common.total') %>: <%= pagination.total %></span>
+            <button type="button" data-bulk hidden><i class="ti ti-trash"></i><%= t('users.deleteSelected') %> (<span data-bulk-count>0</span>)</button>
+            <label class="lookup"><i class="ti ti-search"></i><input type="search" data-search aria-label="<%= t('users.searchPlaceholderFull') %>" placeholder="<%= t('users.searchPlaceholderFull') %>" value="<%= query.search || '' %>" autocomplete="off"><kbd>/</kbd></label>
+            <button type="button" class="ib" data-density aria-pressed="false" title="<%= t('shell.density') %>" aria-label="<%= t('shell.density') %>"><i class="ti ti-line-height"></i></button>
+        </header>
+        <div class="list-viewport">
+            <table id="usersTable" aria-label="<%= t('users.title') %>">
+                <thead><tr>
+                    <th class="pick"><input type="checkbox" data-pick-all aria-label="<%= t('users.selectVisible') %>"></th>
+                    <%- sortHead('userId', t('users.user')) %>
+                    <th><%= t('common.status') %></th>
+                    <th class="wide"><%= t('users.groups') %></th>
+                    <%- sortHead('traffic', t('users.traffic')) %>
+                    <%- sortHead('expireAt', t('users.validUntil'), 'detail') %>
+                    <th class="action-cell"><%= t('common.actions') %></th>
+                    <th class="go"></th>
+                </tr></thead>
+                <tbody>
                 <% users.forEach(user => {
-                    const isExpired = user.expireAt && new Date(user.expireAt).getTime() < Date.now();
+                    const expired = !!user.expireAt && new Date(user.expireAt).getTime() < now;
+                    const used = (user.traffic?.tx || 0) + (user.traffic?.rx || 0);
+                    const limit = user.trafficLimit || 0;
+                    const percent = limit > 0 ? Math.min(used / limit * 100, 100) : 0;
+                    const name = user.username || user.userId;
+                    const groupNames = (user.groups || []).map(group => group.name);
+                    const link = `${baseUrl}/api/files/${user.subscriptionToken}`;
+                    const href = '/panel/users/' + encodeURIComponent(user.userId);
                 %>
-                <tr class="user-row" data-userid="<%= user.userId %>">
-                    <td class="td-select user-select-cell">
-                        <input type="checkbox" class="user-select-checkbox" data-userid="<%= user.userId %>" aria-label="<%= t('users.selectUser') %> <%= user.userId %>">
-                    </td>
-                    <td class="td-user">
-                        <div class="user-info">
-                            <code class="user-id"><%= user.userId %></code>
-                            <% if (user.username) { %>
-                            <span class="user-name"><%= user.username %></span>
-                            <% } %>
-                            <% if (user.comment) { %>
-                            <small class="user-comment" title="<%= user.comment %>"><i class="ti ti-message-circle"></i> <%= user.comment %></small>
-                            <% } %>
-                        </div>
-                    </td>
-                    <td class="td-status">
-                        <% if (isExpired) { %>
-                            <span class="badge badge-danger"><%= t('common.expired') %></span>
-                        <% } else { %>
-                        <label class="toggle-switch" title="<%= user.enabled ? t('users.disable') : t('users.enable') %>">
-                            <input type="checkbox" <%= user.enabled ? 'checked' : '' %> 
-                                   onchange="toggleUser('<%= user.userId %>', this.checked)">
-                            <span class="toggle-slider"></span>
-                        </label>
-                        <% } %>
-                    </td>
-                    <td class="td-groups">
-                        <% if (user.groups && user.groups.length > 0) { %>
-                            <% user.groups.slice(0,2).forEach(group => { %>
-                                <span class="group-tag-sm" style="background: <%= group.color %>20; border-color: <%= group.color %>; color: <%= group.color %>">
-                                    <%= group.name %>
-                                </span>
-                            <% }); %>
-                            <% if (user.groups.length > 2) { %>
-                                <span class="group-more">+<%= user.groups.length - 2 %></span>
-                            <% } %>
-                        <% } else { %>
-                            <span class="text-muted">—</span>
-                        <% } %>
-                    </td>
-                    <td class="td-traffic">
-                        <% 
-                        const usedBytes = (user.traffic?.tx || 0) + (user.traffic?.rx || 0);
-                        const limitBytes = user.trafficLimit || 0;
-                        const percent = limitBytes > 0 ? Math.min((usedBytes / limitBytes) * 100, 100) : 0;
-                        %>
-                        <div class="traffic-info">
-                            <span class="traffic-used"><%= formatTraffic(usedBytes, { decimals: 1 }) %></span>
-                        <% if (limitBytes > 0) { %>
-                            <div class="traffic-bar">
-                                <div class="traffic-fill" style="width: <%= percent %>%"></div>
+                    <tr tabindex="0" data-open="<%= user.userId %>">
+                        <td class="pick"><input type="checkbox" data-pick="<%= user.userId %>" aria-label="<%= t('users.selectUser') %> <%= user.userId %>"></td>
+                        <td>
+                            <div class="identity">
+                                <b><%= name %></b>
+                                <button type="button" class="copy" data-copy="<%= user.userId %>" title="<%= t('common.copy') %>"><code><%= user.userId %></code><i class="ti ti-copy"></i></button>
+                                <% if (user.comment) { %><small title="<%= user.comment %>"><%= user.comment %></small><% } %>
                             </div>
-                            <span class="traffic-limit">/ <%= formatTraffic(limitBytes, { decimals: 0 }) %></span>
-                            <% } else { %>
-                            <span class="traffic-unlimited">∞</span>
-                            <% } %>
-                        </div>
-                    </td>
-                    <td class="td-actions">
-                        <div class="action-buttons">
-                            <button class="btn-icon" onclick="copySubscription('<%= user.subscriptionToken %>')" title="<%= t('users.copySubscription') %>">
-                                <i class="ti ti-clipboard"></i>
-                            </button>
-                            <a href="/panel/users/<%= user.userId %>" class="btn-icon" title="<%= t('users.details') %>">
-                                <i class="ti ti-arrow-right"></i>
-                            </a>
-                        </div>
-                    </td>
-                </tr>
-                <% }); %>
-            </tbody>
-        </table>
-    </div>
-    
-    <!-- Mobile Cards -->
-    <div class="mobile-users-list">
-        <% if (users.length === 0) { %>
-            <div style="text-align: center; padding: 40px 20px;">
-                <p style="color: var(--text-muted); margin-bottom: 16px;"><%= t('users.noUsers') %></p>
-                <a href="/panel/users/add" class="btn btn-primary btn-sm"><%= t('users.createFirst') %></a>
-            </div>
+                        </td>
+                        <td>
+                            <span data-cell="status">
+                                <% if (expired) { %>
+                                <span class="state error"><%= t('common.expired') %></span>
+                                <% } else { %>
+                                <span class="user-state">
+                                    <button type="button" role="switch" class="power" aria-checked="<%= !!user.enabled %>" data-toggle-user="<%= user.userId %>"
+                                            title="<%= user.enabled ? t('users.disable') : t('users.enable') %>" aria-label="<%= t('common.status') %>: <%= name %>"></button>
+                                    <span><%= user.enabled ? t('users.active') : t('users.inactive') %></span>
+                                </span>
+                                <% } %>
+                            </span>
+                        </td>
+                        <td class="wide"><span title="<%= groupNames.join(', ') %>"><%= groupNames.length ? groupNames.slice(0, 3).join(', ') + (groupNames.length > 3 ? ' +' + (groupNames.length - 3) : '') : '—' %></span></td>
+                        <td>
+                            <div class="quota <%= limit && used / limit >= 0.95 ? 'warning' : '' %>">
+                                <span><%= size(used, 1) %></span>
+                                <% if (limit) { %><span class="track"><i style="width:<%= percent %>%"></i></span><span class="limit"><%= size(limit, 0) %></span><% } else { %><span class="limit">∞</span><% } %>
+                            </div>
+                        </td>
+                        <td class="detail <%= expired ? 'expired' : '' %>"><%= user.expireAt ? date(user.expireAt) : t('users.unlimited') %></td>
+                        <td class="action-cell">
+                            <span class="row-tools">
+                                <button type="button" class="ib" data-copy="<%= link %>" data-message="<%= t('users.linkCopied') %>" title="<%= t('users.copySubscription') %>" aria-label="<%= t('users.copySubscription') %>: <%= name %>"><i class="ti ti-clipboard"></i></button>
+                                <a class="ib" href="<%= href %>" title="<%= t('users.details') %>" aria-label="<%= t('users.details') %>: <%= name %>"><i class="ti ti-user"></i></a>
+                                <a class="ib" href="<%= href %>/edit" title="<%= t('common.edit') %>" aria-label="<%= t('common.edit') %>: <%= name %>"><i class="ti ti-pencil"></i></a>
+                            </span>
+                        </td>
+                        <td class="go">
+                            <i class="ti ti-chevron-right"></i>
+                            <template class="inspect-tpl">
+                                <div class="entity-header">
+                                    <h2><%= name %></h2>
+                                    <span class="row-tools">
+                                        <button type="button" class="ib" data-copy="<%= link %>" data-message="<%= t('users.linkCopied') %>" title="<%= t('users.copySubscription') %>" aria-label="<%= t('users.copySubscription') %>"><i class="ti ti-clipboard"></i></button>
+                                    </span>
+                                </div>
+                                <% if (user.comment) { %><p><%= user.comment %></p><% } %>
+                                <dl>
+                                    <div><dt>ID</dt><dd><button type="button" class="copy" data-copy="<%= user.userId %>"><code><%= user.userId %></code><i class="ti ti-copy"></i></button></dd></div>
+                                    <div><dt><%= t('common.status') %></dt><dd data-from="status"></dd></div>
+                                    <div><dt><%= t('users.groups') %></dt><dd><%= groupNames.join(', ') || '—' %></dd></div>
+                                    <div><dt><%= t('users.traffic') %></dt><dd><%= size(used, 2) %></dd></div>
+                                    <div><dt><%= t('users.limit') %></dt><dd><%= limit ? size(limit, 0) : t('users.noLimit') %></dd></div>
+                                    <div><dt><%= t('users.validUntil') %></dt><dd><%= user.expireAt ? date(user.expireAt) : t('users.unlimited') %></dd></div>
+                                    <% if (user.createdAt) { %><div><dt><%= t('users.createdAt') %></dt><dd><%= date(user.createdAt) %></dd></div><% } %>
+                                </dl>
+                                <div class="links">
+                                    <a href="<%= href %>"><%= t('users.details') %></a>
+                                    <a href="<%= href %>/edit"><%= t('common.edit') %></a>
+                                </div>
+                            </template>
+                        </td>
+                    </tr>
+                <% }) %>
+                </tbody>
+            </table>
+        </div>
+        <% if (!users.length) { %>
+        <div class="empty">
+            <% if (filtered) { %><%= t('dashboard.noMatches') %><a href="/panel/users"><%= t('dashboard.resetFilters') %></a>
+            <% } else { %><%= t('users.noUsers') %><a href="/panel/users/add"><%= t('users.createFirst') %></a><% } %>
+        </div>
         <% } %>
-        <% users.forEach(user => { 
-            const usedBytes = (user.traffic?.tx || 0) + (user.traffic?.rx || 0);
-            const limitBytes = user.trafficLimit || 0;
-            const percent = limitBytes > 0 ? Math.min((usedBytes / limitBytes) * 100, 100) : 0;
-            const isExpired = user.expireAt && new Date(user.expireAt).getTime() < Date.now();
+        <% if (pagination.pages > 1) {
+            const from = Math.max(1, Math.min(pagination.page, pagination.pages) - 2);
+            const to = Math.min(pagination.pages, from + 4);
+            const numbers = [...new Set([1, ...Array.from({ length: to - from + 1 }, (_, i) => from + i), pagination.pages])];
         %>
-            <div class="mobile-user-card" data-userid="<%= user.userId %>">
-                <div class="mobile-node-header">
-                    <div class="mobile-user-title-wrap">
-                        <input type="checkbox" class="user-select-checkbox mobile-user-select" data-userid="<%= user.userId %>" aria-label="<%= t('users.selectUser') %> <%= user.userId %>">
-                        <div class="mobile-node-title">
-                            <strong><%= user.userId %></strong>
-                            <% if (user.username) { %>
-                                <code style="font-size: 11px; color: var(--text-muted);"><%= user.username %></code>
-                            <% } %>
-                            <% if (user.comment) { %>
-                                <small class="user-comment" title="<%= user.comment %>"><i class="ti ti-message-circle"></i> <%= user.comment %></small>
-                            <% } %>
-                        </div>
-                    </div>
-                    <% if (isExpired) { %>
-                        <span class="badge badge-danger"><%= t('common.expired') %></span>
-                    <% } else { %>
-                    <label class="toggle-switch" title="<%= user.enabled ? t('users.disable') : t('users.enable') %>">
-                        <input type="checkbox" <%= user.enabled ? 'checked' : '' %> 
-                               onchange="toggleUser('<%= user.userId %>', this.checked)">
-                        <span class="toggle-slider"></span>
-                    </label>
-                    <% } %>
-                </div>
-                
-                <div class="mobile-node-stats">
-                    <div class="mobile-stat-item">
-                        <span class="mobile-stat-label"><%= t('users.traffic') %></span>
-                        <span class="mobile-stat-value">
-                            <%= formatTraffic(usedBytes, { decimals: 1 }) %><% if (limitBytes > 0) { %> / <%= formatTraffic(limitBytes, { decimals: 0 }) %><% } else { %> ∞<% } %>
-                        </span>
-                    </div>
-                    <div class="mobile-stat-item">
-                        <span class="mobile-stat-label"><%= t('users.groups') %></span>
-                        <span class="mobile-stat-value" style="font-size: 12px;">
-                            <% if (user.groups && user.groups.length > 0) { %>
-                                <%= user.groups.length %> <%= t('users.groupsCount') %>
-                            <% } else { %>
-                                —
-                            <% } %>
-                        </span>
-                    </div>
-                </div>
-                
-                <% if (user.groups && user.groups.length > 0) { %>
-                <div class="groups-list" style="margin-bottom: 12px;">
-                    <% user.groups.slice(0,3).forEach(group => { %>
-                        <span class="group-tag-sm" style="background: <%= group.color %>20; border-color: <%= group.color %>; color: <%= group.color %>">
-                            <%= group.name %>
-                        </span>
-                    <% }); %>
-                    <% if (user.groups.length > 3) { %>
-                        <span class="group-more">+<%= user.groups.length - 3 %></span>
-                    <% } %>
-                </div>
-                <% } %>
-                
-                <div class="mobile-node-actions">
-                    <button class="btn btn-sm" onclick="copySubscription('<%= user.subscriptionToken %>')" style="flex: 1;">
-                        <i class="ti ti-clipboard"></i> <%= t('users.subscription') %>
-                    </button>
-                    <a href="/panel/users/<%= user.userId %>" class="btn btn-sm" style="flex: 1;">
-                        <%= t('users.details') %>
-                    </a>
-                </div>
-            </div>
-        <% }); %>
-    </div>
-</div>
+        <div class="pager">
+            <span><%= t('nodes.shownCount').replace('{shown}', firstShown + '–' + (firstShown + users.length - 1)).replace('{total}', pagination.total) %></span>
+            <nav aria-label="<%= t('shell.pages') %>">
+                <% if (pagination.page > 1) { %><a href="<%= pageUrl({ page: pagination.page - 1 }) %>" aria-label="<%= t('shell.previous') %>"><i class="ti ti-chevron-left"></i></a><% } %>
+                <% numbers.forEach((number, i) => { %>
+                <% if (i && number - numbers[i - 1] > 1) { %><a aria-hidden="true">…</a><% } %>
+                <a href="<%= pageUrl({ page: number }) %>" <% if (number === pagination.page) { %>aria-current="page"<% } %>><%= number %></a>
+                <% }) %>
+                <% if (pagination.page < pagination.pages) { %><a href="<%= pageUrl({ page: pagination.page + 1 }) %>" aria-label="<%= t('shell.next') %>"><i class="ti ti-chevron-right"></i></a><% } %>
+            </nav>
+        </div>
+        <% } %>
+    </section>
 
-<% if (pagination.pages > 1) { %>
-<div class="pagination">
-    <% if (pagination.page > 1) { %>
-    <a href="?page=<%= pagination.page - 1 %>&<%= Object.entries(query).filter(([k,v]) => k !== 'page' && v).map(([k,v]) => k+'='+v).join('&') %>" class="page-btn"><i class="ti ti-chevron-left"></i></a>
-    <% } %>
-    
-    <% 
-    let startPage = Math.max(1, pagination.page - 2);
-    let endPage = Math.min(pagination.pages, pagination.page + 2);
-    %>
-    
-    <% if (startPage > 1) { %>
-    <a href="?page=1" class="page-btn">1</a>
-    <% if (startPage > 2) { %><span class="page-dots">...</span><% } %>
-    <% } %>
-    
-    <% for (let i = startPage; i <= endPage; i++) { %>
-    <a href="?page=<%= i %>&<%= Object.entries(query).filter(([k,v]) => k !== 'page' && v).map(([k,v]) => k+'='+v).join('&') %>" 
-       class="page-btn <%= pagination.page === i ? 'active' : '' %>"><%= i %></a>
-    <% } %>
-    
-    <% if (endPage < pagination.pages) { %>
-    <% if (endPage < pagination.pages - 1) { %><span class="page-dots">...</span><% } %>
-    <a href="?page=<%= pagination.pages %>" class="page-btn"><%= pagination.pages %></a>
-    <% } %>
-    
-    <% if (pagination.page < pagination.pages) { %>
-    <a href="?page=<%= pagination.page + 1 %>&<%= Object.entries(query).filter(([k,v]) => k !== 'page' && v).map(([k,v]) => k+'='+v).join('&') %>" class="page-btn"><i class="ti ti-chevron-right"></i></a>
-    <% } %>
+    <%- include('partials/inspect-dialog') %>
 </div>
-<% } %>
 
 <div id="toast" class="toast"></div>
 
-<%
-function getSortIcon(field) {
-    const currentSort = query.sortBy || 'createdAt';
-    const currentOrder = query.sortOrder || 'desc';
-    
-    if (currentSort !== field) {
-        return '<i class="ti ti-arrows-vertical"></i>';
-    }
-    
-    return currentOrder === 'desc' ? '<i class="ti ti-chevron-down"></i>' : '<i class="ti ti-chevron-up"></i>';
-}
-%>
-
-<script>
-const baseUrl = <%- JSON.stringify(baseUrl) %>;
-const currentSortBy = <%- JSON.stringify(String(query.sortBy || "createdAt").replace(/[<>]/g, "")) %>;
-const currentSortOrder = <%- JSON.stringify(String(query.sortOrder || "desc").replace(/[<>]/g, "")) %>;
-const i18n = {
-    turnedOn: <%- JSON.stringify(t("users.turnedOn")) %>,
-    turnedOff: <%- JSON.stringify(t("users.turnedOff")) %>,
-    error: <%- JSON.stringify(t("common.error")) %>,
-    linkCopied: <%- JSON.stringify(t("users.linkCopied")) %>,
-    copyError: <%- JSON.stringify(t("users.copyError")) %>,
-    confirmBulkDelete: <%- JSON.stringify(t("users.confirmBulkDelete")) %>,
-    bulkDeleteSuccess: <%- JSON.stringify(t("users.bulkDeleteSuccess")) %>,
-    bulkDeletePartial: <%- JSON.stringify(t("users.bulkDeletePartial")) %>,
-    bulkDeleteError: <%- JSON.stringify(t("users.bulkDeleteError")) %>
-};
-
-const selectedUserIds = new Set();
-const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
-const bulkDeleteCount = document.getElementById('bulkDeleteCount');
-const selectAllVisibleUsers = document.getElementById('selectAllVisibleUsers');
-const userSelectCheckboxes = Array.from(document.querySelectorAll('.user-select-checkbox[data-userid]'));
-
-function formatMessage(template, values) {
-    return Object.entries(values).reduce((message, [key, value]) => {
-        return message.replaceAll(`{${key}}`, value);
-    }, template);
-}
-
-function renderBulkSelection() {
-    userSelectCheckboxes.forEach((checkbox) => {
-        const selected = selectedUserIds.has(checkbox.dataset.userid);
-        checkbox.checked = selected;
-    });
-
-    document.querySelectorAll('.user-row[data-userid], .mobile-user-card[data-userid]').forEach((item) => {
-        item.classList.toggle('is-selected', selectedUserIds.has(item.dataset.userid));
-    });
-
-    const selectedCount = selectedUserIds.size;
-    bulkDeleteCount.textContent = selectedCount;
-    bulkDeleteBtn.hidden = selectedCount === 0;
-
-    const desktopCheckboxes = Array.from(document.querySelectorAll('#usersTable tbody .user-select-checkbox[data-userid]'));
-    const selectedDesktopCount = desktopCheckboxes.filter((checkbox) => selectedUserIds.has(checkbox.dataset.userid)).length;
-    selectAllVisibleUsers.checked = desktopCheckboxes.length > 0 && selectedDesktopCount === desktopCheckboxes.length;
-    selectAllVisibleUsers.indeterminate = selectedDesktopCount > 0 && selectedDesktopCount < desktopCheckboxes.length;
-}
-
-function setUserSelected(userId, selected) {
-    if (selected) {
-        selectedUserIds.add(userId);
-    } else {
-        selectedUserIds.delete(userId);
-    }
-    renderBulkSelection();
-}
-
-userSelectCheckboxes.forEach((checkbox) => {
-    checkbox.addEventListener('change', () => {
-        setUserSelected(checkbox.dataset.userid, checkbox.checked);
-    });
-});
-
-selectAllVisibleUsers.addEventListener('change', () => {
-    document.querySelectorAll('#usersTable tbody .user-select-checkbox[data-userid]').forEach((checkbox) => {
-        if (selectAllVisibleUsers.checked) {
-            selectedUserIds.add(checkbox.dataset.userid);
-        } else {
-            selectedUserIds.delete(checkbox.dataset.userid);
-        }
-    });
-    renderBulkSelection();
-});
-
-bulkDeleteBtn.addEventListener('click', async () => {
-    const userIds = Array.from(selectedUserIds);
-    if (userIds.length === 0) return;
-
-    if (!confirm(formatMessage(i18n.confirmBulkDelete, { count: userIds.length }))) {
-        return;
-    }
-
-    bulkDeleteBtn.disabled = true;
-
-    try {
-        const res = await fetch('/api/users/bulk-delete', {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userIds }),
-        });
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-            throw new Error(data.error || i18n.bulkDeleteError);
-        }
-
-        const issueCount = (data.notFound?.length || 0) + (data.errors?.length || 0);
-        const template = issueCount > 0 ? i18n.bulkDeletePartial : i18n.bulkDeleteSuccess;
-        localStorage.setItem('usersBulkDeleteToast', JSON.stringify({
-            message: formatMessage(template, { count: data.deleted || 0, issues: issueCount }),
-            type: issueCount > 0 ? 'warning' : 'success',
-        }));
-        window.location.reload();
-    } catch (error) {
-        showToast(error.message || i18n.bulkDeleteError, 'error');
-        bulkDeleteBtn.disabled = false;
-    }
-});
-
-try {
-    const pendingToast = JSON.parse(localStorage.getItem('usersBulkDeleteToast') || 'null');
-    if (pendingToast?.message) {
-        localStorage.removeItem('usersBulkDeleteToast');
-        setTimeout(() => showToast(pendingToast.message, pendingToast.type || 'success'), 100);
-    }
-} catch (_error) {
-    localStorage.removeItem('usersBulkDeleteToast');
-}
-
-renderBulkSelection();
-
-// Debounced search
-let searchTimeout;
-document.getElementById('searchUser').addEventListener('input', (e) => {
-    clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(() => applyFilters(), 300);
-});
-
-// Keyboard shortcut: / to focus search
-document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
-        e.preventDefault();
-        document.getElementById('searchUser').focus();
-    }
-    if (e.key === 'Escape') {
-        document.getElementById('searchUser').blur();
-    }
-});
-
-// Filters
-document.getElementById('filterEnabled').addEventListener('change', applyFilters);
-document.getElementById('filterGroup').addEventListener('change', applyFilters);
-
-function applyFilters() {
-    const search = document.getElementById('searchUser').value.trim();
-    const enabled = document.getElementById('filterEnabled').value;
-    const group = document.getElementById('filterGroup').value;
-    
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (enabled) params.set('enabled', enabled);
-    if (group) params.set('group', group);
-    
-    location.href = '/panel/users?' + params.toString();
-    }
-
-// Toggle user (optimistic update)
-async function toggleUser(userId, enabled) {
-    const row = document.querySelector(`tr[data-userid="${userId}"], .mobile-user-card[data-userid="${userId}"]`);
-    const toggle = row ? row.querySelector('.toggle-switch input') : null;
-    
-    try {
-    const res = await fetch(`/api/users/${userId}/${enabled ? 'enable' : 'disable'}`, {
-        method: 'POST',
-            credentials: 'include'
-        });
-        
-        if (!res.ok) throw new Error('Failed');
-        showToast(enabled ? i18n.turnedOn : i18n.turnedOff);
-    } catch (e) {
-        if (toggle) toggle.checked = !enabled;
-        showToast(i18n.error, 'error');
-    }
-}
-
-// Copy subscription
-function copySubscription(token) {
-    const url = `${baseUrl}/api/files/${token}`;
-    navigator.clipboard.writeText(url).then(() => {
-        showToast(i18n.linkCopied);
-    }).catch(() => {
-        showToast(i18n.copyError, 'error');
-    });
-}
-
-
-// Sort by field
-function sortBy(field) {
-    const params = new URLSearchParams(window.location.search);
-    
-    if (currentSortBy === field) {
-        const newOrder = currentSortOrder === 'desc' ? 'asc' : 'desc';
-        params.set('sortOrder', newOrder);
-    } else {
-        params.set('sortBy', field);
-        params.set('sortOrder', 'desc');
-    }
-    
-    params.set('page', '1');
-    
-    location.href = '/panel/users?' + params.toString();
-}
-</script>
+<script type="application/json" id="deskStrings"><%- JSON.stringify({
+    status: {},
+    copied: t('common.copied'),
+    copyFailed: t('users.copyError'),
+    turnedOn: t('users.turnedOn'),
+    turnedOff: t('users.turnedOff'),
+    active: t('users.active'),
+    inactive: t('users.inactive'),
+    enable: t('users.enable'),
+    disable: t('users.disable'),
+    error: t('common.error'),
+    confirmBulkDelete: t('users.confirmBulkDelete'),
+    bulkDeleteSuccess: t('users.bulkDeleteSuccess'),
+    bulkDeletePartial: t('users.bulkDeletePartial'),
+    bulkDeleteError: t('users.bulkDeleteError'),
+}).replace(/</g, '\\u003c') %></script>
+<script defer src="/js/workbench.js?v=<%= appVersion %>"></script>
+<script defer src="/js/users.js?v=<%= appVersion %>"></script>

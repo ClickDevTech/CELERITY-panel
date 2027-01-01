@@ -811,6 +811,37 @@
             .cron-result-row { grid-template-columns: 1fr; }
             .jobs-row { grid-template-columns: 1fr; }
         }
+
+        /* ── Studio surfaces ─────────────────────────────────────────────── */
+        body { background: var(--bg-primary); }
+        .header { background: var(--bg-secondary); border-bottom-color: var(--border); backdrop-filter: none; -webkit-backdrop-filter: none; }
+        .header-logo svg { width: 24px; height: 24px; flex: none; }
+        .header-logo .logo-text { background: none; -webkit-text-fill-color: currentColor; color: var(--text-primary); }
+        .header h1 i { background: #2b2b45; border-color: transparent; color: var(--ink); }
+        .broadcast-tabs { padding: 3px; border: 0; border-radius: 10px; background: #101015; box-shadow: none; }
+        .broadcast-tab { border-radius: 7px; font-weight: 500; }
+        .broadcast-tab.active { background: #3a3a43; box-shadow: none; }
+        .glass-surface { background: var(--bg-secondary); border-color: var(--border); border-radius: 16px; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+        .glass-surface::before { content: none; }
+        .node-selector, .command-input, .cron-field, .cron-editor, .cron-results, .node-card-body { background: #141419; border-color: var(--border); }
+        .command-input:focus { background: #141419; }
+        .node-chip { border-radius: 8px; background: #24242d; border-color: var(--border); }
+        .node-chip.selected { background: #2b2b45; border-color: #5b5ce0; box-shadow: none; }
+        .node-chip:focus-visible, .broadcast-tab:focus-visible, .node-card-header:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+        .status, .summary-stat { background: #24242d; border-color: var(--border); }
+        .overlay-content { background: var(--bg-tertiary); border-color: var(--border); backdrop-filter: none; -webkit-backdrop-filter: none; }
+        .output-area { grid-auto-rows: max-content; }
+        .node-card-header .node-card-badge { max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+
+        @media (max-width: 768px) {
+            .header { flex-wrap: wrap; }
+            .header-left { flex-wrap: wrap; gap: 10px; }
+            .header-logo .logo-text, .header h1 { display: none; }
+            .broadcast-tabs { order: 3; max-width: calc(100vw - 28px); overflow-x: auto; }
+            .broadcast-tab { white-space: nowrap; padding: 7px 10px; }
+            html, body { height: auto; }
+            .page, .mode-panel, .output-area { flex: none; overflow: visible; }
+        }
     </style>
 </head>
 <body>
@@ -894,7 +925,7 @@
     <div class="header">
         <div class="header-left">
             <a href="/panel/nodes" class="header-logo" title="C³ CELERITY">
-                <span class="logo-icon">⚡</span>
+                <%- include('partials/brand-mark') %>
                 <span class="logo-text">C³ CELERITY</span>
             </a>
             <div class="header-divider"></div>
