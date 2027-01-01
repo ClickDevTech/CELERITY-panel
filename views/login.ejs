@@ -5,8 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><%= typeof t !== 'undefined' ? t('auth.loginTitle') : 'Panel Login' %> | C³ CELERITY</title>
     <%- include('partials/favicon') %>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/css/style.min.css">
 </head>
 <body class="login-page">
@@ -15,20 +13,12 @@
             <div class="login-header">
                 <span class="logo-icon large"><%- include('partials/brand-mark') %></span>
                 <h1>C³ CELERITY</h1>
-                <a href="https://t.me/First_VPN_Click_bot" target="_blank" style="background: linear-gradient(135deg, var(--accent) 0%, #a855f7 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; text-decoration: none;">by Click Connect</a>
+                <p><%= typeof t !== 'undefined' ? t('auth.loginTitle') : 'Panel Login' %></p>
             </div>
-            
-            <!-- Language Switcher -->
-            <div class="login-lang-switcher">
-                <% const langOptions = typeof languageOptions !== 'undefined' ? languageOptions : []; %>
-                <% langOptions.forEach(function(option) { %>
-                <a href="?lang=<%= encodeURIComponent(option.code) %>" class="lang-btn <%= typeof lang !== 'undefined' && lang === option.code ? 'active' : '' %>"><%= option.label %></a>
-                <% }); %>
-            </div>
-            
+
             <% const lockoutIsActive = Boolean(lockoutActive && lockoutIso && lockoutUntil); %>
             <% if (error) { %>
-            <div class="alert alert-error"><%= error %></div>
+            <div class="alert alert-error" role="alert"><%= error %></div>
             <% } %>
             <% if (lockoutIsActive) { %>
             <div class="alert alert-error lockout-alert" id="login-lockout-alert" data-lockout-iso="<%= lockoutIso %>">
@@ -38,22 +28,35 @@
             </div>
             <% } %>
             
-            <form method="POST" action="/panel/login" class="login-form" data-lockout-active="<%= lockoutIsActive ? 'true' : 'false' %>">
+            <form method="POST" action="/panel/login" class="login-form" data-busy-submit data-lockout-active="<%= lockoutIsActive ? 'true' : 'false' %>">
                 <div class="form-group">
                     <label for="username"><%= typeof t !== 'undefined' ? t('auth.login') : 'Login' %></label>
-                    <input type="text" id="username" name="username" 
-                           placeholder="<%= typeof t !== 'undefined' ? t('auth.enterLogin') : 'Enter login' %>" required autofocus <%= lockoutIsActive ? 'disabled' : '' %>>
+                    <input type="text" id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"
+                           placeholder="<%= typeof t !== 'undefined' ? t('auth.enterLogin') : 'Enter login' %>" required value="<%= typeof username !== 'undefined' ? username : '' %>" <%= typeof username !== 'undefined' && username ? '' : 'autofocus' %> <%= lockoutIsActive ? 'disabled' : '' %>>
                 </div>
                 <div class="form-group">
                     <label for="password"><%= typeof t !== 'undefined' ? t('auth.password') : 'Password' %></label>
-                    <input type="password" id="password" name="password" 
-                           placeholder="<%= typeof t !== 'undefined' ? t('auth.enterPassword') : 'Enter password' %>" required <%= lockoutIsActive ? 'disabled' : '' %>>
+                    <div class="password-field">
+                        <input type="password" id="password" name="password" autocomplete="current-password"
+                               placeholder="<%= typeof t !== 'undefined' ? t('auth.enterPassword') : 'Enter password' %>" required <%= typeof username !== 'undefined' && username ? 'autofocus' : '' %> <%= lockoutIsActive ? 'disabled' : '' %>>
+                        <%- include('partials/password-toggle', { target: 'password', disabled: lockoutIsActive }) %>
+                    </div>
+                    <p class="caps-hint" role="status" hidden><%= typeof t !== 'undefined' ? t('auth.capsLock') : 'Caps Lock is on' %></p>
                 </div>
                 <button type="submit" class="btn btn-primary btn-block" <%= lockoutIsActive ? 'disabled' : '' %>><%= typeof t !== 'undefined' ? t('auth.loginButton') : 'Sign In' %></button>
             </form>
+
+            <nav class="login-lang-switcher">
+                <% const langOptions = typeof languageOptions !== 'undefined' ? languageOptions : []; %>
+                <% langOptions.forEach(function(option) { %>
+                <a href="?lang=<%= encodeURIComponent(option.code) %>" class="lang-btn <%= typeof lang !== 'undefined' && lang === option.code ? 'active' : '' %>"><%= option.label %></a>
+                <% }); %>
+            </nav>
         </div>
+        <a class="login-author" href="https://t.me/First_VPN_Click_bot" target="_blank" rel="noopener">by Click Connect</a>
     </div>
     
+    <script src="/js/auth.js"></script>
     <script>
     (() => {
         const lockoutAlert = document.getElementById('login-lockout-alert');

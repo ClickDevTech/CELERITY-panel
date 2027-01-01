@@ -1296,6 +1296,8 @@ function renderPanelLoginPage(req, res, { error = null, status = 200 } = {}) {
     const t = typeof res.locals.t === 'function' ? res.locals.t : null;
     return res.status(status).render('login', {
         error,
+        // Kept after a failed attempt so only the password has to be retyped.
+        username: typeof req.body?.username === 'string' ? req.body.username.slice(0, 100) : '',
         lockoutActive: Boolean(lockout),
         lockoutUntil: lockout?.blockedUntil || null,
         lockoutIso: lockout ? new Date(lockout.blockedUntil).toISOString() : null,
